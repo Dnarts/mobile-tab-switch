@@ -7,7 +7,7 @@ Switch between open tabs on mobile using natural touch gestures, jump back to yo
 - **Swipe left / right** on the note area or bottom navigation bar to switch to the previous or next tab.
 - **Swipe up** on the mobile navigation bar or editor toolbar to toggle back to the **last active tab** (Alt-Tab style).
 - **Cursor, focus & keyboard preservation**: returning to a tab in Edit mode restores the exact cursor/selection, scroll position, and soft keyboard state.
-- **Cross-device position sync**: saves line-based scroll and cursor positions in `data.json` so synced vaults (e.g. Syncthing, Obsidian Sync) resume at the same place across devices and app restarts.
+- **Cross-device position sync**: saves line-based scroll and cursor positions in per-device state files so synced vaults (e.g. Syncthing, Obsidian Sync) resume at the same place across devices and app restarts.
 - **Conflict-free gesture handling**: ignores system edge-back gestures, open sidebars, modals, text selections, Excalidraw/Canvas, and horizontally scrollable tables/code blocks.
 - **Command palette**: includes `Previous tab`, `Next tab`, and `Last tab` commands.
 
@@ -26,3 +26,19 @@ Switch between open tabs on mobile using natural touch gestures, jump back to yo
 ## Build
 
 Run `npm run build` with Node.js 22 or later to generate `main.js` from `src/`. No dependencies are required. Check the output with `git diff --exit-code -- main.js`. The stylesheet ships unchanged.
+
+## Reading state across devices
+
+Each installation writes its own `state-<random-id>.json` in this plugin's folder.
+Sync these files along with your vault. The installation ID and a retry copy of
+local edits stay in Obsidian's device-local storage. Each file's newest position
+wins by timestamp, even when you scroll back. Keep device clocks synchronized.
+The plugin imports existing `data.json` and Syncthing conflict copies without
+changing or deleting them. Older positions remain available in the original files.
+It also reads conflict copies of device state. Restart or reload the plugin on
+each device after upgrading. Devices running the old version cannot read new state.
+These files contain vault paths and reading activity. Keep them private.
+
+Run `npm test` to simulate offline edits, reconnection, restart and write recovery.
+
+Gesture preferences merge by setting. Legacy preferences and the last tab use the source file modification time when individual timestamps are unavailable.

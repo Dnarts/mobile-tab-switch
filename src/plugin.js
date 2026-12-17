@@ -1,6 +1,8 @@
 "use strict";
 
-const { Plugin, PluginSettingTab, Setting, Platform } = require("obsidian");
+/* DEVICE_STATE */
+
+const { Plugin, PluginSettingTab, Setting, Notice, Platform } = require("obsidian");
 
 const DEFAULT_SETTINGS = {
   minSwipeDistance: 65,
@@ -53,6 +55,7 @@ class MobileSwitchPlugin extends Plugin {
           const prevPath = this.currentLeaf.view?.file?.path;
           if (prevPath) {
             this.lastFilePath = prevPath;
+            this.positions.edit('last', prevPath);
             this.scheduleSaveState();
           }
         }
@@ -327,41 +330,23 @@ class MobileSwitchPlugin extends Plugin {
   }
 
   async loadSettings() {
-    const raw = (await this.loadData()) || {};
-    this.settings = Object.assign({}, DEFAULT_SETTINGS, raw);
-    delete this.settings.savedFiles;
-    delete this.settings.lastFilePath;
-    this.savedFiles =
-      raw.savedFiles && typeof raw.savedFiles === "object"
-        ? { ...raw.savedFiles }
-        : {};
-    this.lastFilePath =
-      typeof raw.lastFilePath === "string" ? raw.lastFilePath : null;
+    this.positions = new DeviceState(this, 'savedFiles', DEFAULT_SETTINGS);
+    await this.positions.sync(true);
+    this.settings = this.positions.settings;
+    this.savedFiles = this.positions.files;
+    this.lastFilePath = this.positions.last || null;
   }
 
   async syncFromDisk() {
-    try {
-      const raw = (await this.loadData()) || {};
-      const disk =
-        raw.savedFiles && typeof raw.savedFiles === "object"
-          ? raw.savedFiles
-          : {};
-      for (const [path, entry] of Object.entries(disk)) {
-        if (!entry || typeof entry !== "object") continue;
-        const local = this.savedFiles[path];
-        if (!local || (entry.at || 0) > (local.at || 0)) {
-          this.savedFiles[path] = entry;
-        }
-      }
-      if (!this.lastFilePath && typeof raw.lastFilePath === "string") {
-        this.lastFilePath = raw.lastFilePath;
-      }
-    } catch (_err) {
-      // Ignore read errors
-    }
+    await this.positions.sync();
+    if (!this.lastFilePath) this.lastFilePath = this.positions.last || null;
   }
 
   async saveSettings() {
+    for (const key of Object.keys(DEFAULT_SETTINGS)) {
+      const value = this.positions.best.get('s:' + key)?.[2] ?? DEFAULT_SETTINGS[key];
+      if (this.settings[key] !== value) this.positions.edit('s:' + key, this.settings[key]);
+    }
     await this.flushSavedState();
   }
 
@@ -373,34 +358,7 @@ class MobileSwitchPlugin extends Plugin {
   async flushSavedState() {
     window.clearTimeout(this.saveStateTimer);
     this.saveStateTimer = 0;
-    try {
-      const existing = (await this.loadData()) || {};
-      const disk =
-        existing.savedFiles && typeof existing.savedFiles === "object"
-          ? existing.savedFiles
-          : {};
-      const merged = { ...disk };
-      for (const [path, entry] of Object.entries(this.savedFiles || {})) {
-        const prev = merged[path];
-        if (!prev || (entry?.at || 0) >= (prev?.at || 0)) {
-          merged[path] = entry;
-        }
-      }
-      const entries = Object.entries(merged);
-      if (entries.length > 100) {
-        entries.sort((a, b) => (b[1]?.at || 0) - (a[1]?.at || 0));
-        this.savedFiles = Object.fromEntries(entries.slice(0, 100));
-      } else {
-        this.savedFiles = merged;
-      }
-      await this.saveData({
-        ...this.settings,
-        savedFiles: this.savedFiles,
-        lastFilePath: this.lastFilePath,
-      });
-    } catch (_err) {
-      // Ignore storage errors
-    }
+    await this.positions.sync(true);
   }
 
   applySavedPositionToLeaf(leaf, saved) {
@@ -728,15 +686,13 @@ class MobileSwitchPlugin extends Plugin {
           prev.cursor.line === cursor.line &&
           prev.cursor.ch === cursor.ch;
         if (!prev || !sameLine || (mode === "source" && !sameCursor)) {
-          const now = Date.now();
-          this.savedFiles[view.file.path] = {
+          const now = this.positions.edit('f:' + view.file.path, {
             mode,
             selections,
             cursor,
             scroll,
             scrollLine,
-            at: now,
-          };
+          });
           this.appliedTimestamps.set(leaf, now);
           this.scheduleSaveState();
         }
@@ -1038,15 +994,13 @@ class MobileSwitchPlugin extends Plugin {
       path &&
       (g.initialState.mode === "source" || g.initialState.mode === "preview")
     ) {
-      const now = Date.now();
-      this.savedFiles[path] = {
+      const now = this.positions.edit('f:' + path, {
         mode: g.initialState.mode,
         selections: g.initialState.selections,
         cursor: g.initialState.cursor,
         scroll: g.initialState.scroll,
         scrollLine: g.initialState.scrollLine,
-        at: now,
-      };
+      });
       this.appliedTimestamps.set(g.tabCtx.leaf, now);
       this.scheduleSaveState();
     }
@@ -1075,6 +1029,7 @@ class MobileSwitchPlugin extends Plugin {
     const prevPath = currentLeaf.view?.file?.path;
     if (prevPath) {
       this.lastFilePath = prevPath;
+      this.positions.edit('last', prevPath);
       this.scheduleSaveState();
     }
 
