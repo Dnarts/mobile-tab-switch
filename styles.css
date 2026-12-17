@@ -1,0 +1,81 @@
+.mobile-switch-pill {
+  position: fixed;
+  left: 50%;
+  bottom: calc(84px + env(safe-area-inset-bottom, 0px));
+  transform: translate(-50%, 10px);
+  z-index: 9999;
+  max-width: min(82vw, 340px);
+  padding: 8px 14px;
+  border-radius: 999px;
+  background: var(--background-secondary, rgba(28, 28, 32, 0.92));
+  color: var(--text-normal, #f2f2f2);
+  border: 1px solid var(--background-modifier-border, rgba(255, 255, 255, 0.14));
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 140ms ease, transform 140ms ease;
+}
+
+.mobile-switch-pill.is-visible {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+.mobile-switch-pill.is-ready {
+  border-color: var(--interactive-accent, #7c6ff7);
+}
+
+/* The viewport stays the same size throughout both transitions. */
+.is-mobile .workspace-leaf-content.mobile-switch-overlay > .view-content {
+  position: absolute !important;
+  inset: 0;
+  height: auto !important;
+  margin-top: 0 !important;
+  mask-image: none !important;
+}
+.is-mobile.is-phone .workspace-leaf-content.mobile-switch-overlay > .view-content {
+  top: var(--safe-area-inset-top, 0px);
+}
+.is-mobile .mobile-switch-overlay .mobile-switch-scroll:not(iframe) {
+  padding-top: var(--ms-padding) !important;
+  overflow-anchor: none;
+}
+.is-mobile .mobile-switch-overlay > .vhb-view > .vhb-bar {
+  position: absolute;
+  inset: var(--ms-top) 0 auto;
+  z-index: 2;
+}
+.is-mobile .mobile-switch-overlay > .view-header,
+.is-mobile .mobile-switch-overlay > .vhb-view > .vhb-bar {
+  will-change: translate;
+  translate: 0 0;
+  transition: translate 210ms cubic-bezier(.28, .12, .22, 1) !important;
+}
+.is-mobile .mobile-switch-overlay > .view-header {
+  z-index: 3;
+  background-color: var(--background-primary) !important;
+}
+.is-mobile .mobile-switch-bars-hidden > .view-header,
+.is-mobile .mobile-switch-bars-hidden > .vhb-view > .vhb-bar {
+  translate: 0 calc(-1 * var(--ms-travel));
+  transition-duration: 170ms !important;
+  pointer-events: none;
+}
+.is-mobile .mobile-switch-bars-restoring > .view-header,
+.is-mobile .mobile-switch-bars-restoring > .vhb-view > .vhb-bar {
+  transition: none !important;
+}
+
+/* A returning HTML tab can become visible before its iframe is measurable. */
+.is-mobile .mobile-switch-html-parked[data-type="vault-html-browser-view"] > .view-header,
+.is-mobile .mobile-switch-html-parked[data-type="vault-html-browser-view"] > .vhb-view > .vhb-bar {
+  visibility: hidden !important;
+  pointer-events: none;
+  transition: none !important;
+}
