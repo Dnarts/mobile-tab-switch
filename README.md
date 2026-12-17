@@ -22,3 +22,7 @@ Switch between open tabs on mobile using natural touch gestures, jump back to yo
 1. Download `main.js`, `manifest.json`, and `styles.css` from the latest GitHub Release.
 2. Place them into `<Vault>/.obsidian/plugins/mobile-tab-switch/`.
 3. Reload Obsidian and enable **Mobile Tab Switch** in **Settings → Community plugins**.
+
+## Build
+
+Run `npm run build` with Node.js 22 or later to generate `main.js` from `src/`. No dependencies are required. Check the output with `git diff --exit-code -- main.js`. The stylesheet ships unchanged.

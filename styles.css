@@ -32,50 +32,50 @@
 }
 
 /* The viewport stays the same size throughout both transitions. */
-.is-mobile .workspace-leaf-content.mobile-switch-overlay > .view-content {
-  position: absolute !important;
+body.is-mobile :is(.workspace, .mod-root) .workspace-leaf-content.mobile-switch-overlay > .view-content {
+  position: absolute;
   inset: 0;
-  height: auto !important;
-  margin-top: 0 !important;
-  mask-image: none !important;
+  height: auto;
+  margin-top: 0;
+  --view-top-fade-mask: none;
 }
-.is-mobile.is-phone .workspace-leaf-content.mobile-switch-overlay > .view-content {
+body.is-mobile.is-phone :is(.workspace, .mod-root) .workspace-leaf-content.mobile-switch-overlay > .view-content {
   top: var(--safe-area-inset-top, 0px);
 }
-.is-mobile .mobile-switch-overlay .mobile-switch-scroll:not(iframe) {
-  padding-top: var(--ms-padding) !important;
+body.is-mobile :is(.workspace, .mod-root) .mobile-switch-overlay .mobile-switch-scroll:not(iframe) {
+  padding-top: var(--ms-padding);
   overflow-anchor: none;
 }
-.is-mobile .mobile-switch-overlay > .vhb-view > .vhb-bar {
+body.is-mobile :is(.workspace, .mod-root) .mobile-switch-overlay > .vhb-view > .vhb-bar {
   position: absolute;
   inset: var(--ms-top) 0 auto;
   z-index: 2;
 }
-.is-mobile .mobile-switch-overlay > .view-header,
-.is-mobile .mobile-switch-overlay > .vhb-view > .vhb-bar {
+body.is-mobile :is(.workspace, .mod-root) .mobile-switch-overlay > .view-header,
+body.is-mobile :is(.workspace, .mod-root) .mobile-switch-overlay > .vhb-view > .vhb-bar {
   will-change: translate;
   translate: 0 0;
-  transition: translate 210ms cubic-bezier(.28, .12, .22, 1) !important;
+  transition: translate 210ms cubic-bezier(.28, .12, .22, 1);
 }
-.is-mobile .mobile-switch-overlay > .view-header {
+body.is-mobile :is(.workspace, .mod-root) .mobile-switch-overlay > .view-header {
   z-index: 3;
-  background-color: var(--background-primary) !important;
+  background-color: var(--background-primary);
 }
-.is-mobile .mobile-switch-bars-hidden > .view-header,
-.is-mobile .mobile-switch-bars-hidden > .vhb-view > .vhb-bar {
+body.is-mobile :is(.workspace, .mod-root) .mobile-switch-bars-hidden > .view-header,
+body.is-mobile :is(.workspace, .mod-root) .mobile-switch-bars-hidden > .vhb-view > .vhb-bar {
   translate: 0 calc(-1 * var(--ms-travel));
-  transition-duration: 170ms !important;
+  transition-duration: 170ms;
   pointer-events: none;
 }
-.is-mobile .mobile-switch-bars-restoring > .view-header,
-.is-mobile .mobile-switch-bars-restoring > .vhb-view > .vhb-bar {
-  transition: none !important;
+body.is-mobile :is(.workspace, .mod-root) .mobile-switch-bars-restoring > .view-header,
+body.is-mobile :is(.workspace, .mod-root) .mobile-switch-bars-restoring > .vhb-view > .vhb-bar {
+  transition: none;
 }
 
 /* A returning HTML tab can become visible before its iframe is measurable. */
-.is-mobile .mobile-switch-html-parked[data-type="vault-html-browser-view"] > .view-header,
-.is-mobile .mobile-switch-html-parked[data-type="vault-html-browser-view"] > .vhb-view > .vhb-bar {
-  visibility: hidden !important;
+body.is-mobile :is(.workspace, .mod-root) .mobile-switch-html-parked[data-type="vault-html-browser-view"] > .view-header,
+body.is-mobile :is(.workspace, .mod-root) .mobile-switch-html-parked[data-type="vault-html-browser-view"] > .vhb-view > .vhb-bar {
+  visibility: hidden;
   pointer-events: none;
-  transition: none !important;
+  transition: none;
 }

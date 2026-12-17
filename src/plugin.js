@@ -1,0 +1,1302 @@
+"use strict";
+
+const { Plugin, PluginSettingTab, Setting, Platform } = require("obsidian");
+
+const DEFAULT_SETTINGS = {
+  minSwipeDistance: 65,
+  minBarSwipeUpDistance: 36,
+  edgeMargin: 28,
+  wrapAround: true,
+  blockSidebarSwipe: true,
+  showIndicator: true,
+  invertDirection: false,
+  swipeUpLastTab: true,
+  mobileOnly: false,
+};
+
+class MobileSwitchPlugin extends Plugin {
+  async onload() {
+    await this.loadSettings();
+
+    if (Platform.isMobile) this.installAutoHide();
+
+    this.gesture = null;
+    this.pillEl = null;
+    this.pillHideTimer = null;
+    this.saveStateTimer = 0;
+    this.leafStates = new WeakMap();
+    this.appliedTimestamps = new WeakMap();
+    this.currentLeaf = null;
+    this.lastLeaf = null;
+
+    this.app.workspace.onLayoutReady(async () => {
+      await this.syncFromDisk();
+      const ctx = this.getTabContext();
+      if (ctx) {
+        this.currentLeaf = ctx.leaf;
+        await this.restorePersistedLeaf(ctx.leaf, false);
+        if (this.lastFilePath) {
+          const prev = ctx.tabs.find(
+            (t) => t !== ctx.leaf && t.view?.file?.path === this.lastFilePath
+          );
+          if (prev) this.lastLeaf = prev;
+        }
+      }
+    });
+
+    this.registerEvent(
+      this.app.workspace.on("active-leaf-change", async (leaf) => {
+        if (!leaf || !this.isRootLeaf(leaf)) return;
+        if (this.currentLeaf && this.currentLeaf !== leaf) {
+          this.captureLeafState(this.currentLeaf, true);
+          this.lastLeaf = this.currentLeaf;
+          const prevPath = this.currentLeaf.view?.file?.path;
+          if (prevPath) {
+            this.lastFilePath = prevPath;
+            this.scheduleSaveState();
+          }
+        }
+        this.currentLeaf = leaf;
+        await this.restorePersistedLeaf(leaf, true);
+      })
+    );
+
+    this.registerEvent(
+      this.app.workspace.on("file-open", async () => {
+        const ctx = this.getTabContext();
+        if (ctx) await this.restorePersistedLeaf(ctx.leaf, true);
+      })
+    );
+
+    const saveCurrentAndFlush = () => {
+      const ctx = this.getTabContext();
+      if (ctx) this.captureLeafState(ctx.leaf, true);
+      this.flushSavedState();
+    };
+
+    const syncActiveIfNewer = async () => {
+      const ctx = this.getTabContext();
+      if (ctx) await this.restorePersistedLeaf(ctx.leaf, true);
+    };
+
+    this.registerDomEvent(document, "visibilitychange", () => {
+      if (document.hidden) {
+        saveCurrentAndFlush();
+      } else {
+        syncActiveIfNewer();
+      }
+    });
+
+    this.registerDomEvent(window, "blur", saveCurrentAndFlush);
+    this.registerDomEvent(window, "focus", syncActiveIfNewer);
+
+    // Periodically capture scroll position while reading/editing on Mac or Android
+    this.registerInterval(
+      window.setInterval(() => {
+        if (document.hidden) return;
+        const ctx = this.getTabContext();
+        if (ctx) this.captureLeafState(ctx.leaf, true);
+      }, 3000)
+    );
+
+    this.onTouchStart = this.handleTouchStart.bind(this);
+    this.onTouchMove = this.handleTouchMove.bind(this);
+    this.onTouchEnd = this.handleTouchEnd.bind(this);
+    this.onTouchCancel = this.handleTouchCancel.bind(this);
+
+    document.addEventListener("touchstart", this.onTouchStart, {
+      capture: true,
+      passive: true,
+    });
+    document.addEventListener("touchmove", this.onTouchMove, {
+      capture: true,
+      passive: false,
+    });
+    document.addEventListener("touchend", this.onTouchEnd, {
+      capture: true,
+      passive: false,
+    });
+    document.addEventListener("touchcancel", this.onTouchCancel, {
+      capture: true,
+      passive: true,
+    });
+
+    this.addCommand({
+      id: "switch-previous-tab",
+      name: "Previous tab",
+      callback: () => this.switchTab(-1),
+    });
+
+    this.addCommand({
+      id: "switch-next-tab",
+      name: "Next tab",
+      callback: () => this.switchTab(1),
+    });
+
+    this.addCommand({
+      id: "switch-last-tab",
+      name: "Last tab",
+      callback: () => this.switchToLastTab(),
+    });
+
+    this.addSettingTab(new MobileSwitchSettingTab(this.app, this));
+  }
+
+  onunload() {
+    const ctx = this.getTabContext();
+    if (ctx) this.captureLeafState(ctx.leaf, true);
+    this.flushSavedState();
+
+    document.removeEventListener("touchstart", this.onTouchStart, {
+      capture: true,
+    });
+    document.removeEventListener("touchmove", this.onTouchMove, {
+      capture: true,
+    });
+    document.removeEventListener("touchend", this.onTouchEnd, {
+      capture: true,
+    });
+    document.removeEventListener("touchcancel", this.onTouchCancel, {
+      capture: true,
+    });
+    this.removePill();
+  }
+
+  installAutoHide() {
+    const ws = this.app.workspace;
+    const hidden = "mobile-switch-bars-hidden";
+    const restoring = "mobile-switch-bars-restoring";
+    const parked = "mobile-switch-html-parked";
+    const panels = new WeakMap();
+    const keyFor = view => [view.getViewType(), view.getMode?.(), view.file?.path].join("\n");
+    let state = null;
+    const reset = () => {
+      if (!state) return;
+      const { root, target, view, observer } = state;
+      // Obsidian can paint a tab before emitting active-leaf-change. Keep
+      // its HTML controls invisible even while the iframe has no layout.
+      if (state.saved.hidden && view.getViewType() === "vault-html-browser-view" &&
+          state.key === keyFor(view)) root.classList.add(parked);
+      observer.disconnect();
+      root.classList.remove(hidden, restoring, "mobile-switch-overlay");
+      root.style.removeProperty("--ms-top");
+      root.style.removeProperty("--ms-travel");
+      target.style.removeProperty("--ms-padding");
+      target.classList.remove("mobile-switch-scroll");
+      if (target === view.frame) view.port?.postMessage({kind: "viewportInset", top: 0});
+      state = null;
+    };
+    this.prepareHtmlPanels = leaf => {
+      const view = leaf?.view;
+      if (view?.getViewType() !== "vault-html-browser-view") return;
+      const saved = panels.get(leaf);
+      const hide = saved?.hidden && saved.key === keyFor(view);
+      if (!hide || state?.leaf !== leaf) view.containerEl.classList.toggle(parked, !!hide);
+    };
+    this.register(() => {
+      reset();
+      document.querySelectorAll("." + parked).forEach(el => el.classList.remove(parked));
+    });
+    const track = (target, y, start, resume = false) => {
+      const leaf = ws.activeLeaf;
+      const view = leaf?.view;
+      const root = view?.containerEl;
+      if (!root?.contains(target) || !this.isRootLeaf(leaf)) return;
+      const key = keyFor(view);
+      if (state?.target !== target || state.view !== view || state.key !== key || state.leaf !== leaf) {
+        reset();
+        const header = root.querySelector(":scope > .view-header");
+        const bar = target === view.frame ? view.bar : null;
+        if (!header || (target === view.frame && !bar)) return;
+        // Reserve space INSIDE the scrollable document once. Switching direction
+        // then only moves the chrome, never the scroller or the iframe.
+        const padding = parseFloat(getComputedStyle(target).paddingTop) || 0;
+        const measure = () => {
+          if (state?.target !== target) return;
+          const style = getComputedStyle(header);
+          const fixed = style.position === "fixed";
+          const safe = parseFloat(getComputedStyle(view.contentEl).top) || 0;
+          const height = header.offsetHeight + (parseFloat(style.marginTop) || 0);
+          const top = fixed && !bar ? 0 : Math.max(0, height - safe);
+          const travel = height + (bar?.offsetHeight || 0);
+          const inset = top + (bar?.offsetHeight || 0);
+          if (state.inset === inset && state.travel === travel) return;
+          state.inset = inset;
+          state.travel = travel;
+          root.style.setProperty("--ms-top", top + "px");
+          root.style.setProperty("--ms-travel", travel + "px");
+          if (bar) view.port?.postMessage({kind: "viewportInset", top: inset});
+          else {
+            const extra = fixed ? -safe : inset;
+            target.style.setProperty("--ms-padding", Math.max(0, padding + extra) + "px");
+          }
+        };
+        const observer = new ResizeObserver(measure);
+        let saved = panels.get(leaf);
+        const returning = saved?.key === key;
+        if (!returning) {
+          saved = { key, hidden: false };
+          panels.set(leaf, saved);
+        }
+        state = { leaf, view, root, target, key, saved, anchor: y, observer,
+          settleUntil: returning ? performance.now() + 400 : 0 };
+        root.classList.add("mobile-switch-overlay");
+        measure();
+        observer.observe(header);
+        observer.observe(view.contentEl);
+        if (bar) observer.observe(bar);
+        target.classList.add("mobile-switch-scroll");
+        if (!saved.hidden) root.classList.remove(parked);
+        if (saved.hidden) {
+          // Restore before the first paint, without replaying the slide.
+          root.classList.add(restoring, hidden);
+          const current = state;
+          requestAnimationFrame(() => requestAnimationFrame(() => {
+            if (current === state && target.getClientRects().length) root.classList.remove(restoring, parked);
+          }));
+        }
+      }
+      // A restored position (including the iframe's initial zero) isn't a gesture.
+      if (resume || (!start && performance.now() < state.settleUntil)) {
+        state.anchor = y;
+        return;
+      }
+      if (start) state.settleUntil = 0;
+      // Accumulate small movements from the last reversal, ignoring jitter.
+      const collapsed = root.classList.contains(hidden);
+      if (start) state.anchor = y;
+      const delta = y - state.anchor;
+      if (y <= 2 || (collapsed && delta <= -8)) {
+        state.saved.hidden = false;
+        root.classList.remove(hidden, parked, restoring);
+        state.anchor = y;
+      } else if (!collapsed && delta >= 20 && y >= Math.max(32, state.inset)) {
+        state.saved.hidden = true;
+        root.classList.add(hidden);
+        state.anchor = y;
+      } else {
+        state.anchor = collapsed ? Math.max(state.anchor, y) : Math.min(state.anchor, y);
+      }
+    };
+
+    const capture = { capture: true, passive: true };
+    const selector = ".markdown-reading-view > .markdown-preview-view, .markdown-source-view > .cm-editor > .cm-scroller";
+    const resumeLeaf = () => {
+      const leaf = ws.activeLeaf;
+      const view = leaf?.view;
+      if (state && (state.leaf !== leaf || state.view !== view ||
+          !state.target.isConnected || state.key !== keyFor(view) ||
+          !state.target.getClientRects().length)) reset();
+      this.prepareHtmlPanels(leaf);
+      if (state || !view || panels.get(leaf)?.key !== keyFor(view)) return;
+      const target = view.getViewType() === "vault-html-browser-view"
+        ? view.frame
+        : Array.from(view.contentEl.querySelectorAll(selector)).find(el =>
+            el.getClientRects().length && !el.closest(".markdown-embed, .canvas-wrapper, .excalidraw"));
+      if (target?.getClientRects().length) track(target, target.scrollTop, false, true);
+    };
+    let pendingFrame = 0;
+    this.register(() => cancelAnimationFrame(pendingFrame));
+    for (const name of ["active-leaf-change", "file-open", "layout-change"]) {
+      this.registerEvent(ws.on(name, () => {
+        resumeLeaf();
+        if (!state && panels.has(ws.activeLeaf)) {
+          cancelAnimationFrame(pendingFrame);
+          pendingFrame = requestAnimationFrame(resumeLeaf);
+        }
+      }));
+    }
+    const markdown = (event) => {
+      const view = ws.activeLeaf?.view;
+      if (view?.getViewType() !== "markdown") return;
+      const start = event.type !== "scroll";
+      const el = event.target.closest?.(selector);
+      if (!el || (!start && el !== event.target) ||
+          el.closest(".workspace-leaf-content") !== view.containerEl ||
+          el.closest(".canvas-wrapper, .excalidraw, .markdown-embed")) return;
+      track(el, Math.max(0, el.scrollTop), start);
+    };
+    this.registerDomEvent(document, "touchstart", markdown, capture);
+    this.registerDomEvent(document, "scroll", markdown, capture);
+    this.registerDomEvent(document, "vhb-viewport-scroll", (event) => {
+      const view = ws.activeLeaf?.view;
+      if (view?.getViewType() !== "vault-html-browser-view" || event.target !== view.frame) return;
+      const { y, start } = event.detail;
+      if (Number.isFinite(y)) track(event.target, y, start, event.target.classList.contains("vhb-restoring"));
+    }, capture);
+  }
+
+  async loadSettings() {
+    const raw = (await this.loadData()) || {};
+    this.settings = Object.assign({}, DEFAULT_SETTINGS, raw);
+    delete this.settings.savedFiles;
+    delete this.settings.lastFilePath;
+    this.savedFiles =
+      raw.savedFiles && typeof raw.savedFiles === "object"
+        ? { ...raw.savedFiles }
+        : {};
+    this.lastFilePath =
+      typeof raw.lastFilePath === "string" ? raw.lastFilePath : null;
+  }
+
+  async syncFromDisk() {
+    try {
+      const raw = (await this.loadData()) || {};
+      const disk =
+        raw.savedFiles && typeof raw.savedFiles === "object"
+          ? raw.savedFiles
+          : {};
+      for (const [path, entry] of Object.entries(disk)) {
+        if (!entry || typeof entry !== "object") continue;
+        const local = this.savedFiles[path];
+        if (!local || (entry.at || 0) > (local.at || 0)) {
+          this.savedFiles[path] = entry;
+        }
+      }
+      if (!this.lastFilePath && typeof raw.lastFilePath === "string") {
+        this.lastFilePath = raw.lastFilePath;
+      }
+    } catch (_err) {
+      // Ignore read errors
+    }
+  }
+
+  async saveSettings() {
+    await this.flushSavedState();
+  }
+
+  scheduleSaveState() {
+    window.clearTimeout(this.saveStateTimer);
+    this.saveStateTimer = window.setTimeout(() => this.flushSavedState(), 400);
+  }
+
+  async flushSavedState() {
+    window.clearTimeout(this.saveStateTimer);
+    this.saveStateTimer = 0;
+    try {
+      const existing = (await this.loadData()) || {};
+      const disk =
+        existing.savedFiles && typeof existing.savedFiles === "object"
+          ? existing.savedFiles
+          : {};
+      const merged = { ...disk };
+      for (const [path, entry] of Object.entries(this.savedFiles || {})) {
+        const prev = merged[path];
+        if (!prev || (entry?.at || 0) >= (prev?.at || 0)) {
+          merged[path] = entry;
+        }
+      }
+      const entries = Object.entries(merged);
+      if (entries.length > 100) {
+        entries.sort((a, b) => (b[1]?.at || 0) - (a[1]?.at || 0));
+        this.savedFiles = Object.fromEntries(entries.slice(0, 100));
+      } else {
+        this.savedFiles = merged;
+      }
+      await this.saveData({
+        ...this.settings,
+        savedFiles: this.savedFiles,
+        lastFilePath: this.lastFilePath,
+      });
+    } catch (_err) {
+      // Ignore storage errors
+    }
+  }
+
+  applySavedPositionToLeaf(leaf, saved) {
+    try {
+      if (!leaf || !leaf.view || !saved) return;
+      const view = leaf.view;
+      const ed = view.editor || null;
+      const mode = typeof view.getMode === "function" ? view.getMode() : null;
+
+      if (mode === "source" && ed) {
+        if (
+          saved.selections &&
+          saved.selections.length > 0 &&
+          typeof ed.setSelections === "function"
+        ) {
+          ed.setSelections(saved.selections);
+        } else if (saved.cursor && typeof ed.setCursor === "function") {
+          ed.setCursor(saved.cursor);
+        }
+      }
+
+      // Line-based scroll works identically across Mac and Android screen widths
+      if (
+        typeof saved.scrollLine === "number" &&
+        Number.isFinite(saved.scrollLine) &&
+        saved.scrollLine >= 0 &&
+        view.currentMode &&
+        typeof view.currentMode.applyScroll === "function"
+      ) {
+        view.currentMode.applyScroll(saved.scrollLine);
+      } else if (
+        mode === "source" &&
+        ed &&
+        saved.scroll &&
+        typeof ed.scrollTo === "function"
+      ) {
+        ed.scrollTo(saved.scroll.left, saved.scroll.top);
+      }
+    } catch (_err) {
+      // Ignore if note changed
+    }
+  }
+
+  async restorePersistedLeaf(leaf, onlyIfNewer) {
+    try {
+      if (!leaf || !leaf.view) return;
+      const filePath = leaf.view.file?.path;
+      if (!filePath) return;
+
+      await this.syncFromDisk();
+      const saved = this.savedFiles[filePath];
+      if (!saved) return;
+
+      const lastApplied = this.appliedTimestamps.get(leaf) || 0;
+      if (onlyIfNewer && (saved.at || 0) <= lastApplied) return;
+
+      this.appliedTimestamps.set(leaf, saved.at || Date.now());
+
+      if (!this.leafStates.has(leaf)) {
+        this.leafStates.set(leaf, {
+          mode: saved.mode || null,
+          hadFocus: false,
+          selections: saved.selections || null,
+          cursor: saved.cursor || null,
+          scroll: saved.scroll || null,
+          scrollLine: saved.scrollLine ?? null,
+        });
+      }
+
+      const apply = () => this.applySavedPositionToLeaf(leaf, saved);
+      apply();
+      window.requestAnimationFrame(apply);
+      window.setTimeout(apply, 140);
+    } catch (_err) {
+      // Ignore restore errors
+    }
+  }
+
+  isRootLeaf(leaf) {
+    try {
+      const root = this.app.workspace.rootSplit;
+      if (!root || !leaf) return false;
+      let cur = leaf.parent;
+      while (cur) {
+        if (cur === root) return true;
+        cur = cur.parent;
+      }
+      return false;
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  isSidebarOpen() {
+    try {
+      const ws = this.app.workspace;
+      const leftOpen = ws.leftSplit && !ws.leftSplit.collapsed;
+      const rightOpen = ws.rightSplit && !ws.rightSplit.collapsed;
+      return Boolean(leftOpen || rightOpen);
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  hasBlockingOverlay() {
+    return Boolean(
+      document.querySelector(
+        ".modal-container, .menu, .suggestion-container, .prompt, .mobile-tab-switcher"
+      )
+    );
+  }
+
+  detectZone(target) {
+    if (!(target instanceof Element)) return null;
+
+    if (target.closest(".mobile-navbar")) {
+      return "navbar";
+    }
+    if (target.closest(".mobile-toolbar")) {
+      return "toolbar";
+    }
+
+    if (
+      target.closest(
+        ".excalidraw, .canvas-wrapper, .workspace-drawer, input, select, .cm-scroller-horizontal"
+      )
+    ) {
+      return null;
+    }
+
+    const inRoot = target.closest(".workspace-split.mod-root");
+    if (!inRoot) return null;
+
+    let el = target;
+    while (el && el !== inRoot) {
+      if (el instanceof HTMLElement && el.scrollWidth > el.clientWidth + 6) {
+        const style = window.getComputedStyle(el);
+        if (style.overflowX === "auto" || style.overflowX === "scroll") {
+          return null;
+        }
+      }
+      el = el.parentElement;
+    }
+
+    return "root";
+  }
+
+  getTabContext() {
+    const ws = this.app.workspace;
+    const leaf =
+      (ws.rootSplit && ws.getMostRecentLeaf(ws.rootSplit)) || ws.activeLeaf;
+    if (!leaf) return null;
+
+    const parent = leaf.parent;
+    const tabs =
+      parent && Array.isArray(parent.children) ? parent.children : null;
+    if (!tabs || tabs.length < 1) return null;
+
+    const index = tabs.indexOf(leaf);
+    if (index === -1) return null;
+
+    return { leaf, parent, tabs, index };
+  }
+
+  getLastTabTarget(ctx) {
+    if (!ctx || ctx.tabs.length < 2) return null;
+    const { leaf, tabs, index } = ctx;
+    if (this.lastLeaf && this.lastLeaf !== leaf) {
+      const lastIdx = tabs.indexOf(this.lastLeaf);
+      if (lastIdx !== -1) {
+        return { leaf: this.lastLeaf, index: lastIdx };
+      }
+    }
+    if (this.lastFilePath) {
+      const byPathIdx = tabs.findIndex(
+        (t) => t !== leaf && t.view?.file?.path === this.lastFilePath
+      );
+      if (byPathIdx !== -1) {
+        return { leaf: tabs[byPathIdx], index: byPathIdx };
+      }
+    }
+    const fallbackIdx = index > 0 ? index - 1 : 1;
+    if (fallbackIdx >= 0 && fallbackIdx < tabs.length) {
+      return { leaf: tabs[fallbackIdx], index: fallbackIdx };
+    }
+    return null;
+  }
+
+  getTargetIndex(index, length, delta) {
+    if (this.settings.wrapAround) {
+      return (index + delta + length) % length;
+    }
+    const next = index + delta;
+    if (next < 0 || next >= length) return -1;
+    return next;
+  }
+
+  getDirectionDelta(dx) {
+    const rawDelta = dx < 0 ? -1 : 1;
+    return this.settings.invertDirection ? -rawDelta : rawDelta;
+  }
+
+  getLeafTitle(leaf) {
+    if (!leaf) return "";
+    if (typeof leaf.getDisplayText === "function") {
+      return leaf.getDisplayText() || "Tab";
+    }
+    if (leaf.view && typeof leaf.view.getDisplayText === "function") {
+      return leaf.view.getDisplayText() || "Tab";
+    }
+    return "Tab";
+  }
+
+  captureLeafState(leaf, persist = false) {
+    try {
+      if (!leaf || !leaf.view) return null;
+      const view = leaf.view;
+      const mode = typeof view.getMode === "function" ? view.getMode() : null;
+      const editor = view.editor || null;
+
+      let scrollLine = null;
+      try {
+        if (
+          view.currentMode &&
+          typeof view.currentMode.getScroll === "function"
+        ) {
+          const sl = view.currentMode.getScroll();
+          if (typeof sl === "number" && Number.isFinite(sl) && sl >= 0) {
+            scrollLine = Math.round(sl * 100) / 100;
+          }
+        }
+      } catch (_err) {
+        // Ignore
+      }
+
+      if (!editor && scrollLine === null) {
+        const state = {
+          mode,
+          hadFocus: false,
+          selections: null,
+          cursor: null,
+          scroll: null,
+          scrollLine: null,
+        };
+        this.leafStates.set(leaf, state);
+        return state;
+      }
+
+      let hasFocus = false;
+      let selections = null;
+      let cursor = null;
+      let scroll = null;
+
+      if (editor) {
+        const cm = editor.cm || null;
+        const activeEl = document.activeElement;
+        const activeInEditor = Boolean(
+          activeEl instanceof Element &&
+            view.contentEl instanceof Element &&
+            view.contentEl.contains(activeEl) &&
+            activeEl.closest(".cm-editor")
+        );
+
+        try {
+          hasFocus = Boolean(
+            (typeof editor.hasFocus === "function" && editor.hasFocus()) ||
+              (cm && cm.hasFocus) ||
+              activeInEditor
+          );
+        } catch (_err) {
+          hasFocus = activeInEditor;
+        }
+
+        try {
+          if (typeof editor.listSelections === "function") {
+            const list = editor.listSelections();
+            if (Array.isArray(list) && list.length > 0) {
+              selections = list.map((s) => ({
+                anchor: { line: s.anchor.line, ch: s.anchor.ch },
+                head: { line: s.head.line, ch: s.head.ch },
+              }));
+            }
+          }
+          if (typeof editor.getCursor === "function") {
+            const c = editor.getCursor("head");
+            if (c) cursor = { line: c.line, ch: c.ch };
+          }
+        } catch (_err) {
+          // Ignore
+        }
+
+        try {
+          if (typeof editor.getScrollInfo === "function") {
+            const info = editor.getScrollInfo();
+            if (info && typeof info.top === "number") {
+              scroll = { left: info.left || 0, top: info.top };
+            }
+          }
+        } catch (_err) {
+          // Ignore
+        }
+      }
+
+      const state = {
+        mode,
+        hadFocus: mode === "source" && hasFocus,
+        selections,
+        cursor,
+        scroll,
+        scrollLine,
+      };
+      this.leafStates.set(leaf, state);
+
+      if (persist && view.file?.path && (mode === "source" || mode === "preview")) {
+        const prev = this.savedFiles[view.file.path];
+        const sameLine =
+          prev &&
+          typeof prev.scrollLine === "number" &&
+          typeof scrollLine === "number" &&
+          Math.abs(prev.scrollLine - scrollLine) < 0.25;
+        const sameCursor =
+          prev &&
+          prev.cursor &&
+          cursor &&
+          prev.cursor.line === cursor.line &&
+          prev.cursor.ch === cursor.ch;
+        if (!prev || !sameLine || (mode === "source" && !sameCursor)) {
+          const now = Date.now();
+          this.savedFiles[view.file.path] = {
+            mode,
+            selections,
+            cursor,
+            scroll,
+            scrollLine,
+            at: now,
+          };
+          this.appliedTimestamps.set(leaf, now);
+          this.scheduleSaveState();
+        }
+      }
+
+      return state;
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  restoreLeafState(leaf) {
+    try {
+      if (!leaf || !leaf.view) return;
+      let saved = this.leafStates.get(leaf);
+      if (!saved && leaf.view.file?.path && this.savedFiles[leaf.view.file.path]) {
+        const disk = this.savedFiles[leaf.view.file.path];
+        saved = {
+          mode: disk.mode,
+          hadFocus: false,
+          selections: disk.selections || null,
+          cursor: disk.cursor || null,
+          scroll: disk.scroll || null,
+          scrollLine: disk.scrollLine ?? null,
+        };
+        this.leafStates.set(leaf, saved);
+      }
+
+      const view = leaf.view;
+      const editor = view.editor || null;
+      const currentMode =
+        typeof view.getMode === "function" ? view.getMode() : null;
+
+      if (!saved) return;
+
+      const applyPos = () => this.applySavedPositionToLeaf(leaf, saved);
+      applyPos();
+
+      if (!editor || currentMode !== "source") {
+        if (document.activeElement instanceof HTMLElement) {
+          document.activeElement.blur();
+        }
+        window.requestAnimationFrame(applyPos);
+        return;
+      }
+
+      const focusEditor = () => {
+        const ed = leaf.view && leaf.view.editor;
+        if (!ed) return;
+        try {
+          if (typeof ed.focus === "function") {
+            ed.focus();
+          }
+          const cmContent =
+            leaf.view.contentEl &&
+            leaf.view.contentEl.querySelector(".cm-content");
+          if (cmContent instanceof HTMLElement) {
+            cmContent.focus({ preventScroll: true });
+          }
+        } catch (_err) {
+          // Ignore
+        }
+      };
+
+      if (saved.hadFocus) {
+        focusEditor();
+        applyPos();
+
+        window.requestAnimationFrame(() => {
+          const current = this.getTabContext();
+          if (!current || current.leaf !== leaf) return;
+          focusEditor();
+          applyPos();
+        });
+
+        window.setTimeout(() => {
+          const current = this.getTabContext();
+          if (!current || current.leaf !== leaf) return;
+          focusEditor();
+          applyPos();
+        }, 60);
+      } else if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+    } catch (_err) {
+      // Never break tab switching
+    }
+  }
+
+  handleTouchStart(e) {
+    if (this.settings.mobileOnly && !Platform.isMobile) return;
+    if (e.touches.length !== 1) {
+      this.gesture = null;
+      return;
+    }
+
+    if (this.isSidebarOpen() || this.hasBlockingOverlay()) {
+      this.gesture = null;
+      return;
+    }
+
+    const zone = this.detectZone(e.target);
+    if (!zone) {
+      this.gesture = null;
+      return;
+    }
+
+    if (zone === "toolbar" && !this.settings.swipeUpLastTab) {
+      this.gesture = null;
+      return;
+    }
+
+    const touch = e.touches[0];
+
+    if (zone === "root") {
+      const selection = window.getSelection();
+      if (selection && selection.toString().length > 0) {
+        this.gesture = null;
+        return;
+      }
+      const vw = window.innerWidth || document.documentElement.clientWidth || 0;
+      const margin = Math.max(0, this.settings.edgeMargin);
+      if (touch.clientX < margin || touch.clientX > vw - margin) {
+        this.gesture = null;
+        return;
+      }
+    }
+
+    const ctx = this.getTabContext();
+    if (!ctx || ctx.tabs.length < 2) {
+      this.gesture = null;
+      return;
+    }
+
+    const initialState = this.captureLeafState(ctx.leaf, false);
+
+    this.gesture = {
+      zone,
+      startX: touch.clientX,
+      startY: touch.clientY,
+      lastX: touch.clientX,
+      lastY: touch.clientY,
+      startTime: Date.now(),
+      locked: null,
+      tabCtx: ctx,
+      initialState,
+    };
+  }
+
+  handleTouchMove(e) {
+    if (!this.gesture) return;
+    if (e.touches.length !== 1) {
+      this.cancelGesture();
+      return;
+    }
+
+    const touch = e.touches[0];
+    const dx = touch.clientX - this.gesture.startX;
+    const dy = touch.clientY - this.gesture.startY;
+    const absX = Math.abs(dx);
+    const absY = Math.abs(dy);
+
+    this.gesture.lastX = touch.clientX;
+    this.gesture.lastY = touch.clientY;
+
+    const isBar =
+      this.gesture.zone === "navbar" || this.gesture.zone === "toolbar";
+
+    if (this.gesture.locked === null) {
+      if (
+        isBar &&
+        this.settings.swipeUpLastTab &&
+        dy < -12 &&
+        absY > absX * 1.25
+      ) {
+        this.gesture.locked = "bar-up";
+      } else if (absY > 14 && absY > absX * 1.15) {
+        this.gesture.locked = "vertical";
+        return;
+      } else if (
+        this.gesture.zone !== "toolbar" &&
+        absX > 16 &&
+        absX > absY * 1.45
+      ) {
+        this.gesture.locked = "horizontal";
+      } else if (this.gesture.zone === "toolbar" && absX > 14 && absX > absY) {
+        this.gesture.locked = "vertical";
+        return;
+      } else {
+        return;
+      }
+    }
+
+    if (this.gesture.locked === "bar-up") {
+      e.stopPropagation();
+      if (e.cancelable) {
+        e.preventDefault();
+      }
+      if (this.settings.showIndicator) {
+        const target = this.getLastTabTarget(this.gesture.tabCtx);
+        if (target) {
+          const title = this.getLeafTitle(target.leaf);
+          const ready = -dy >= this.settings.minBarSwipeUpDistance;
+          this.showPill(`↺ ${title}`, ready, false);
+        }
+      }
+      return;
+    }
+
+    if (this.gesture.locked !== "horizontal") return;
+
+    if (this.settings.blockSidebarSwipe) {
+      e.stopPropagation();
+    }
+    if (e.cancelable) {
+      e.preventDefault();
+    }
+
+    if (this.settings.showIndicator) {
+      const delta = this.getDirectionDelta(dx);
+      const { tabs, index } = this.gesture.tabCtx;
+      const targetIdx = this.getTargetIndex(index, tabs.length, delta);
+      if (targetIdx !== -1) {
+        const title = this.getLeafTitle(tabs[targetIdx]);
+        const arrow = delta < 0 ? "← " : " →";
+        const label = delta < 0 ? `${arrow}${title}` : `${title}${arrow}`;
+        const ready = absX >= this.settings.minSwipeDistance;
+        this.showPill(label, ready, false);
+      }
+    }
+  }
+
+  handleTouchEnd(e) {
+    if (!this.gesture) return;
+    const g = this.gesture;
+    this.gesture = null;
+
+    if (g.locked === "bar-up") {
+      e.stopPropagation();
+      const dx = g.lastX - g.startX;
+      const dy = g.lastY - g.startY;
+      const upDist = -dy;
+      const elapsed = Date.now() - g.startTime;
+      const minUp = this.settings.minBarSwipeUpDistance;
+      const isQuickUp = elapsed < 260 && upDist >= Math.max(22, minUp * 0.65);
+
+      if ((upDist >= minUp || isQuickUp) && upDist > Math.abs(dx) * 1.15) {
+        this.commitInitialState(g);
+        const switched = this.switchToLastTab(true);
+        if (switched && this.settings.showIndicator) {
+          const title = this.getLeafTitle(switched);
+          this.showPill(`↺ ${title}`, true, true);
+          return;
+        }
+      }
+      this.hidePillSoon(0);
+      return;
+    }
+
+    if (g.locked !== "horizontal") {
+      this.hidePillSoon(0);
+      return;
+    }
+
+    if (this.settings.blockSidebarSwipe) {
+      e.stopPropagation();
+    }
+
+    const dx = g.lastX - g.startX;
+    const dy = g.lastY - g.startY;
+    const absX = Math.abs(dx);
+    const absY = Math.abs(dy);
+    const elapsed = Date.now() - g.startTime;
+
+    const minDist = this.settings.minSwipeDistance;
+    const isQuickFlick = elapsed < 260 && absX >= Math.max(36, minDist * 0.65);
+
+    if ((absX >= minDist || isQuickFlick) && absX > absY * 1.3) {
+      this.commitInitialState(g);
+
+      const delta = this.getDirectionDelta(dx);
+      const switched = this.switchTab(delta, true);
+      if (switched && this.settings.showIndicator) {
+        const title = this.getLeafTitle(switched);
+        const label = delta < 0 ? `← ${title}` : `${title} →`;
+        this.showPill(label, true, true);
+        return;
+      }
+    }
+
+    this.hidePillSoon(0);
+  }
+
+  commitInitialState(g) {
+    if (!g.tabCtx || !g.tabCtx.leaf || !g.initialState) return;
+    this.leafStates.set(g.tabCtx.leaf, g.initialState);
+    const path = g.tabCtx.leaf.view?.file?.path;
+    if (
+      path &&
+      (g.initialState.mode === "source" || g.initialState.mode === "preview")
+    ) {
+      const now = Date.now();
+      this.savedFiles[path] = {
+        mode: g.initialState.mode,
+        selections: g.initialState.selections,
+        cursor: g.initialState.cursor,
+        scroll: g.initialState.scroll,
+        scrollLine: g.initialState.scrollLine,
+        at: now,
+      };
+      this.appliedTimestamps.set(g.tabCtx.leaf, now);
+      this.scheduleSaveState();
+    }
+  }
+
+  handleTouchCancel() {
+    this.cancelGesture();
+  }
+
+  cancelGesture() {
+    this.gesture = null;
+    this.hidePillSoon(0);
+  }
+
+  activateLeafAt(ctx, targetIdx, targetLeaf, preserveSavedCurrent) {
+    const { leaf: currentLeaf, parent } = ctx;
+    if (!preserveSavedCurrent) {
+      this.captureLeafState(currentLeaf, true);
+    }
+
+    const savedTarget = this.leafStates.get(targetLeaf);
+    const shouldFocus = Boolean(savedTarget && savedTarget.hadFocus);
+
+    this.lastLeaf = currentLeaf;
+    this.currentLeaf = targetLeaf;
+    const prevPath = currentLeaf.view?.file?.path;
+    if (prevPath) {
+      this.lastFilePath = prevPath;
+      this.scheduleSaveState();
+    }
+
+    this.prepareHtmlPanels?.(targetLeaf);
+    if (typeof parent.selectTabIndex === "function") {
+      parent.selectTabIndex(targetIdx);
+    }
+    this.app.workspace.setActiveLeaf(targetLeaf, { focus: shouldFocus });
+    this.restoreLeafState(targetLeaf);
+    return targetLeaf;
+  }
+
+  switchToLastTab(preserveSavedCurrent = false) {
+    const ctx = this.getTabContext();
+    if (!ctx || ctx.tabs.length < 2) return null;
+
+    const target = this.getLastTabTarget(ctx);
+    if (!target) return null;
+
+    try {
+      return this.activateLeafAt(
+        ctx,
+        target.index,
+        target.leaf,
+        preserveSavedCurrent
+      );
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  switchTab(delta, preserveSavedCurrent = false) {
+    const ctx = this.getTabContext();
+    if (!ctx || ctx.tabs.length < 2) return null;
+
+    const { tabs, index } = ctx;
+    const targetIdx = this.getTargetIndex(index, tabs.length, delta);
+    if (targetIdx === -1) return null;
+
+    const targetLeaf = tabs[targetIdx];
+
+    try {
+      return this.activateLeafAt(
+        ctx,
+        targetIdx,
+        targetLeaf,
+        preserveSavedCurrent
+      );
+    } catch (_err) {
+      const cmdId =
+        delta < 0 ? "workspace:previous-tab" : "workspace:next-tab";
+      if (
+        this.app.commands &&
+        typeof this.app.commands.executeCommandById === "function"
+      ) {
+        this.app.commands.executeCommandById(cmdId);
+      }
+      return targetLeaf;
+    }
+  }
+
+  ensurePill() {
+    if (!this.pillEl) {
+      this.pillEl = document.createElement("div");
+      this.pillEl.className = "mobile-switch-pill";
+      document.body.appendChild(this.pillEl);
+    }
+    return this.pillEl;
+  }
+
+  showPill(text, ready, autoHide) {
+    const el = this.ensurePill();
+    if (this.pillHideTimer) {
+      window.clearTimeout(this.pillHideTimer);
+      this.pillHideTimer = null;
+    }
+    el.textContent = text;
+    el.classList.add("is-visible");
+    el.classList.toggle("is-ready", Boolean(ready));
+    if (autoHide) {
+      this.hidePillSoon(700);
+    }
+  }
+
+  hidePillSoon(delayMs) {
+    if (this.pillHideTimer) {
+      window.clearTimeout(this.pillHideTimer);
+      this.pillHideTimer = null;
+    }
+    if (!this.pillEl) return;
+    if (delayMs <= 0) {
+      this.pillEl.classList.remove("is-visible", "is-ready");
+      return;
+    }
+    this.pillHideTimer = window.setTimeout(() => {
+      if (this.pillEl) {
+        this.pillEl.classList.remove("is-visible", "is-ready");
+      }
+      this.pillHideTimer = null;
+    }, delayMs);
+  }
+
+  removePill() {
+    if (this.pillHideTimer) {
+      window.clearTimeout(this.pillHideTimer);
+      this.pillHideTimer = null;
+    }
+    if (this.pillEl) {
+      this.pillEl.remove();
+      this.pillEl = null;
+    }
+  }
+}
+
+class MobileSwitchSettingTab extends PluginSettingTab {
+  constructor(app, plugin) {
+    super(app, plugin);
+    this.plugin = plugin;
+  }
+
+  display() {
+    const { containerEl } = this;
+    containerEl.empty();
+
+    containerEl.createEl("h2", { text: `Mobile Tab Switch v${this.plugin.manifest.version}` });
+
+    new Setting(containerEl)
+      .setName("Swipe up on toolbars → last tab")
+      .setDesc(
+        "Swipe up on the bottom navigation bar or the keyboard toolbar to toggle back to the last active tab (Alt-Tab style)."
+      )
+      .addToggle((toggle) =>
+        toggle
+          .setValue(this.plugin.settings.swipeUpLastTab)
+          .onChange(async (value) => {
+            this.plugin.settings.swipeUpLastTab = value;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("Minimum horizontal swipe distance (px)")
+      .setDesc("How many pixels you need to swipe to switch tabs.")
+      .addSlider((slider) =>
+        slider
+          .setLimits(30, 150, 5)
+          .setValue(this.plugin.settings.minSwipeDistance)
+          .setDynamicTooltip()
+          .onChange(async (value) => {
+            this.plugin.settings.minSwipeDistance = value;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("Screen edge margin (px)")
+      .setDesc(
+        "Swipes starting near the screen edges are ignored so they do not interfere with the system Back gesture."
+      )
+      .addSlider((slider) =>
+        slider
+          .setLimits(0, 60, 4)
+          .setValue(this.plugin.settings.edgeMargin)
+          .setDynamicTooltip()
+          .onChange(async (value) => {
+            this.plugin.settings.edgeMargin = value;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("Wrap around tabs")
+      .setDesc("Cycle from the first tab to the last and vice versa.")
+      .addToggle((toggle) =>
+        toggle
+          .setValue(this.plugin.settings.wrapAround)
+          .onChange(async (value) => {
+            this.plugin.settings.wrapAround = value;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("Block sidebar swipe")
+      .setDesc(
+        "Prevents horizontal swipes on the note area from opening sidebars instead of switching tabs (the top sidebar button still works)."
+      )
+      .addToggle((toggle) =>
+        toggle
+          .setValue(this.plugin.settings.blockSidebarSwipe)
+          .onChange(async (value) => {
+            this.plugin.settings.blockSidebarSwipe = value;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("Show tab indicator")
+      .setDesc("Displays a brief pill at the bottom with the target tab title while swiping.")
+      .addToggle((toggle) =>
+        toggle
+          .setValue(this.plugin.settings.showIndicator)
+          .onChange(async (value) => {
+            this.plugin.settings.showIndicator = value;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("Invert swipe direction")
+      .setDesc(
+        "Default: swipe left → previous tab, swipe right → next tab."
+      )
+      .addToggle((toggle) =>
+        toggle
+          .setValue(this.plugin.settings.invertDirection)
+          .onChange(async (value) => {
+            this.plugin.settings.invertDirection = value;
+            await this.plugin.saveSettings();
+          })
+      );
+  }
+}
+
+module.exports = MobileSwitchPlugin;
