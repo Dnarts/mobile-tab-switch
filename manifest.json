@@ -1,9 +1,9 @@
 {
   "id": "mobile-tab-switch",
   "name": "Mobile Tab Switch",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "minAppVersion": "1.4.0",
   "description": "Switch between open tabs on mobile with horizontal swipes, jump to the last tab by swiping up on toolbars, and persist cursor and scroll positions.",
-  "author": "alyx",
+  "author": "Dnarts",
   "isDesktopOnly": false
 }
