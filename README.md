@@ -1,6 +1,10 @@
 # Mobile Tab Switch
 
-Switch between open tabs on mobile using natural touch gestures, jump back to your previous tab, and keep your cursor and reading position across tab switches, restarts, and devices.
+![Swipe up from the editor toolbar to read another note, swipe across the island to resume editing, or tap to expand the bar. It folds after three idle seconds.](https://raw.githubusercontent.com/Dnarts/mobile-tab-switch/8d35a457ac42321f9fa778c4b04bc511ce6d1eb5/docs/gestures.gif)
+
+[Watch the editor and reading view demo](https://raw.githubusercontent.com/Dnarts/mobile-tab-switch/8d35a457ac42321f9fa778c4b04bc511ce6d1eb5/docs/toolbar.gif) · [Watch the navigation island demo](https://raw.githubusercontent.com/Dnarts/mobile-tab-switch/8d35a457ac42321f9fa778c4b04bc511ce6d1eb5/docs/island.gif)
+
+Swipe up on the toolbar above the keyboard to check your last tab. Swipe across the island to return to your draft with the cursor where you left it. Tap the island when you need the full navigation bar.
 
 ## Features
 
