@@ -143,6 +143,7 @@ const DEFAULT_SETTINGS = {
   showIndicator: true,
   invertDirection: false,
   swipeUpLastTab: true,
+  navbarIsland: true,
   mobileOnly: false,
 };
 
@@ -151,6 +152,8 @@ class MobileSwitchPlugin extends Plugin {
     await this.loadSettings();
 
     if (Platform.isMobile) this.installAutoHide();
+    this.islandReady = Platform.isMobile && !Platform.isTablet;
+    this.syncNavbarIsland();
 
     this.gesture = null;
     this.pillEl = null;
@@ -276,6 +279,8 @@ class MobileSwitchPlugin extends Plugin {
   }
 
   onunload() {
+    this.islandReady = false;
+    this.syncNavbarIsland();
     const ctx = this.getTabContext();
     if (ctx) this.captureLeafState(ctx.leaf, true);
     this.flushSavedState();
@@ -293,6 +298,283 @@ class MobileSwitchPlugin extends Plugin {
       capture: true,
     });
     this.removePill();
+  }
+
+  syncNavbarIsland() {
+    if (this.islandReady && this.settings.navbarIsland) {
+      this.removeNavbarIsland ??= this.installNavbarIsland();
+    } else if (this.removeNavbarIsland) {
+      this.removeNavbarIsland();
+      this.removeNavbarIsland = null;
+      if (this.gesture?.island) this.gesture = null;
+    }
+  }
+
+  installNavbarIsland() {
+    // Keep the native navbar in the layout. Its safe area and gesture zone
+    // also apply to the handle, including swipes to the last active tab.
+    const island = document.createElement("button");
+    island.type = "button";
+    island.className = "mobile-switch-island";
+    island.setAttribute("aria-label", "Show navigation bar");
+    // Mask the real bar, including its live theme background. Unlike a
+    // clip-path, a mask leaves the invisible 88 x 44 touch target intact.
+    const node = name => document.createElementNS("http://www.w3.org/2000/svg", name);
+    const defs = node("svg");
+    defs.setAttribute("aria-hidden", "true");
+    defs.style.cssText = "position:fixed;inset:0 auto auto 0;pointer-events:none";
+    const mask = node("mask");
+    mask.id = "mobile-switch-nav-" + Math.random().toString(36).slice(2);
+    mask.setAttribute("maskUnits", "userSpaceOnUse");
+    mask.setAttribute("x", "0");
+    mask.setAttribute("y", "0");
+    mask.setAttribute("width", "100%");
+    mask.setAttribute("height", "100%");
+    const shape = node("path");
+    shape.setAttribute("fill", "white");
+    mask.append(shape);
+    defs.append(mask);
+    document.body.append(defs);
+
+    const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const folded = "mobile-switch-folded";
+    const expanded = "mobile-switch-expanded";
+    let bar = null, timer = 0, press = null, dragged = false;
+    let frame = 0, last = 0, progress = 0, velocity = 0, goal = 0;
+    let width = 0, height = 0, radius = 0;
+    let pull = null;
+
+    const draw = () => {
+      // Round the shoulders into semicircles as the sloped sides straighten.
+      // Keep the mask inside the native bounds. Let the surface itself
+      // overshoot and settle, anchored at the upper edge of the bar.
+      const pop = Math.max(0, progress - 1);
+      let stretchX = 1 + pop * 0.76, stretchY = 1 + pop * 1.4;
+      if (pull) {
+        const { x, y } = pull;
+        stretchX += Math.abs(x) * .013 - Math.abs(y) * .005;
+        stretchY += Math.abs(y) * .022 - Math.abs(x) * .003;
+        bar.style.setProperty("--ms-island-shift", x + "px " + y + "px");
+      } else {
+        bar.style.removeProperty("--ms-island-shift");
+      }
+      if (pull || pop) bar.style.setProperty("--ms-island-scale", stretchX + " " + stretchY);
+      else bar.style.removeProperty("--ms-island-scale");
+      const t = Math.min(1, Math.max(-0.048, progress));
+      const v = t + 0.45 * t * (1 - t);
+      const w = 30 + (width / 2 - 30) * t;
+      const h = 9 + (height / 2 - 9) * v;
+      // Pin the upper edge to the native bar, growing downward and outward.
+      const l = width / 2 - w, r = width / 2 + w, bottom = 2 * h;
+      const edge = 1 - v;
+      const a = 5 * edge + radius * v;
+      const b = 14 * edge + radius * v;
+      const k = 0.552285 * radius * v;
+      const side = 6 * edge + radius * v;
+      const slope = 6 * edge;
+      shape.setAttribute("d", [
+        "M",l+a,0,"H",r-a,
+        "C",r-a+5*edge+k,0,r+2*edge,side-4*edge-k,r-edge,side,
+        "L",r-slope,bottom-side,
+        "C",r-slope-3*edge,bottom-side+4*edge+k,r-b+5*edge+k,bottom,r-b,bottom,
+        "H",l+b,
+        "C",l+b-5*edge-k,bottom,l+slope+3*edge,bottom-side+4*edge+k,l+slope,bottom-side,
+        "L",l+edge,side,
+        "C",l-2*edge,side-4*edge-k,l+a-5*edge-k,0,l+a,0,"Z"
+      ].join(" "));
+    };
+    const measure = () => {
+      if (!bar) return;
+      if (!bar.offsetWidth || !bar.offsetHeight) return;
+      width = bar.offsetWidth;
+      height = bar.offsetHeight;
+      const css = getComputedStyle(bar);
+      // WebView needs a nonzero viewport for referenced SVG masks.
+      defs.setAttribute("width", String(width));
+      defs.setAttribute("height", String(height));
+      radius = Math.min(height / 2, parseFloat(css.borderTopLeftRadius) || 0);
+      draw();
+    };
+    const stop = () => {
+      cancelAnimationFrame(frame);
+      frame = 0;
+      velocity = 0;
+    };
+    const settle = () => {
+      stop();
+      progress = goal;
+      draw();
+      // Restore the native shadow and remove the mask when fully open.
+      bar.classList.toggle("mobile-switch-masked", goal !== 1);
+    };
+    const step = time => {
+      // Analytic damped spring. Retain velocity if tapped mid-collapse.
+      const dt = Math.max(0, (time - last) / 1000);
+      last = time;
+      const decay = goal === 1 ? 15 : 16;
+      const freq = goal === 1 ? 16 : 13;
+      if (pull?.released) {
+        const elapsed = Math.max(0, (time - pull.start) / 1000);
+        const bounce = Math.exp(-16 * elapsed) * (Math.cos(21 * elapsed) + 16 / 21 * Math.sin(21 * elapsed));
+        pull.x = pull.dx * bounce;
+        pull.y = pull.dy * bounce;
+        if (elapsed > .36) pull = null;
+      }
+      const offset = progress - goal;
+      const c = Math.cos(freq * dt), s = Math.sin(freq * dt);
+      const f = Math.exp(-decay * dt);
+      const u = (velocity + decay * offset) / freq;
+      progress = goal + f * (offset * c + u * s);
+      velocity = f * (velocity * c - (decay * u + freq * offset) * s);
+      if (!pull?.released && Math.abs(progress - goal) < 0.001 && Math.abs(velocity) < 0.035) {
+        settle();
+        return;
+      }
+      draw();
+      frame = requestAnimationFrame(step);
+    };
+    const animate = (target, instant = false) => {
+      goal = target;
+      if (!bar) return;
+      if (instant || motion.matches || document.hidden) {
+        pull = null;
+        return settle();
+      }
+      bar.classList.add("mobile-switch-masked");
+      if (!frame) {
+        last = performance.now();
+        frame = requestAnimationFrame(step);
+      }
+    };
+    const resize = new ResizeObserver(measure);
+    const maskURL = "url(#" + mask.id + ")";
+    // Some workspace updates reset attributes on the existing DOM node.
+    const restore = new MutationObserver(() => {
+      if (!bar) return;
+      const state = goal === 1 ? expanded : folded;
+      if (!bar.classList.contains(state)) bar.classList.add(state);
+      if (goal !== 1 || frame) {
+        if (!bar.classList.contains("mobile-switch-masked")) bar.classList.add("mobile-switch-masked");
+      }
+      if (bar.style.getPropertyValue("--ms-nav-mask") !== maskURL)
+        bar.style.setProperty("--ms-nav-mask", maskURL);
+    });
+    const detach = () => {
+      stop();
+      resize.disconnect();
+      restore.disconnect();
+      pull = null;
+      window.clearTimeout(timer);
+      press = null;
+      bar?.classList.remove(folded, expanded, "mobile-switch-masked");
+      bar?.style.removeProperty("--ms-nav-mask");
+      bar?.style.removeProperty("--ms-island-scale");
+      bar?.style.removeProperty("--ms-island-shift");
+    };
+    const collapse = (instant = false) => {
+      window.clearTimeout(timer);
+      press = null;
+      bar?.classList.remove(expanded);
+      bar?.classList.add(folded);
+      animate(0, instant);
+    };
+    const restart = () => {
+      window.clearTimeout(timer);
+      if (bar && !bar.classList.contains(folded) && !press)
+        timer = window.setTimeout(collapse, 3000);
+    };
+    const attach = () => {
+      if (!defs.isConnected) document.body.append(defs);
+      if (bar?.isConnected && island.parentNode === bar) return;
+      const next = document.querySelector(".mobile-navbar");
+      if (bar !== next) {
+        detach();
+        bar = next;
+        if (!bar) return;
+        bar.style.setProperty("--ms-nav-mask", maskURL);
+        restore.observe(bar, { attributes: true, attributeFilter: ["class", "style"] });
+        measure();
+        resize.observe(bar);
+        collapse(true);
+      }
+      if (bar) bar.append(island);
+    };
+    const observer = new MutationObserver(attach);
+    observer.observe(document.body, { childList: true, subtree: true });
+    attach();
+    const controller = new AbortController();
+    const listen = (type, handler, options) =>
+      document.addEventListener(type, handler, { ...options, signal: controller.signal });
+    const capture = { capture: true, passive: true };
+    listen("pointerdown", e => {
+      if (!e.isPrimary) { dragged = true; return; }
+      if (!bar?.contains(e.target)) return;
+      window.clearTimeout(timer);
+      press = { id: e.pointerId, x: e.clientX, y: e.clientY };
+      dragged = false;
+      if (island.contains(e.target)) {
+        press.island = true;
+        pull = null;
+        if (!motion.matches) animate(-0.026);
+      }
+    }, capture);
+    const moved = e => {
+      if (press?.id !== e.pointerId) return;
+      const dx = e.clientX - press.x, dy = e.clientY - press.y;
+      if (Math.hypot(dx, dy) > 10) dragged = true;
+      if (!press.island || !dragged || motion.matches || e.type === "pointercancel") return;
+      pull = { x: 19 * Math.tanh(dx / 65), y: 11 * Math.tanh(dy / 46) };
+      draw();
+    };
+    listen("pointermove", moved, capture);
+    const release = e => {
+      if (press?.id !== e.pointerId) return;
+      moved(e);
+      if (e.type === "pointercancel") dragged = true;
+      press = null;
+      if (pull && !pull.released) {
+        Object.assign(pull, { released: true, start: performance.now(), dx: pull.x, dy: pull.y });
+      }
+      if (goal < 0 || pull) animate(0);
+      restart();
+    };
+    listen("pointerup", release, capture);
+    listen("pointercancel", release, capture);
+    listen("click", e => {
+      if (!bar?.contains(e.target)) return;
+      if (island.contains(e.target)) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (dragged && e.detail !== 0) return;
+        this.navbarFeedback(false);
+        bar.classList.replace(folded, expanded);
+        animate(1);
+      }
+      restart();
+    }, { capture: true });
+    listen("visibilitychange", () => {
+      if (document.hidden) collapse(true);
+    });
+    return () => {
+      controller.abort();
+      observer.disconnect();
+      detach();
+      island.remove();
+      defs.remove();
+      bar = null;
+    };
+  }
+
+  navbarFeedback(swipe) {
+    if (!this.removeNavbarIsland) return;
+    const fallback = () => {
+      try { window.navigator.vibrate?.(swipe ? 22 : 14); } catch (_) {}
+    };
+    try {
+      const haptics = window.Capacitor?.Plugins?.Haptics;
+      if (typeof haptics?.impact !== "function") return fallback();
+      Promise.resolve(haptics.impact({ style: swipe ? "MEDIUM" : "LIGHT" })).catch(fallback);
+    } catch (_) { fallback(); }
   }
 
   installAutoHide() {
@@ -469,6 +751,7 @@ class MobileSwitchPlugin extends Plugin {
 
   async syncFromDisk() {
     await this.positions.sync();
+    this.syncNavbarIsland();
     if (!this.lastFilePath) this.lastFilePath = this.positions.last || null;
   }
 
@@ -489,6 +772,7 @@ class MobileSwitchPlugin extends Plugin {
     window.clearTimeout(this.saveStateTimer);
     this.saveStateTimer = 0;
     await this.positions.sync(true);
+    this.syncNavbarIsland();
   }
 
   applySavedPositionToLeaf(leaf, saved) {
@@ -961,6 +1245,7 @@ class MobileSwitchPlugin extends Plugin {
 
     this.gesture = {
       zone,
+      island: zone === "navbar" && !!e.target.closest?.(".mobile-switch-island"),
       startX: touch.clientX,
       startY: touch.clientY,
       lastX: touch.clientX,
@@ -1060,6 +1345,10 @@ class MobileSwitchPlugin extends Plugin {
     const g = this.gesture;
     this.gesture = null;
 
+    // A swipe on the folded handle must never synthesize an opening tap.
+    if (g.island && (g.locked === "bar-up" || g.locked === "horizontal") && e.cancelable)
+      e.preventDefault();
+
     if (g.locked === "bar-up") {
       e.stopPropagation();
       const dx = g.lastX - g.startX;
@@ -1072,6 +1361,7 @@ class MobileSwitchPlugin extends Plugin {
       if ((upDist >= minUp || isQuickUp) && upDist > Math.abs(dx) * 1.15) {
         this.commitInitialState(g);
         const switched = this.switchToLastTab(true);
+        if (switched && g.zone === "navbar") this.navbarFeedback(true);
         if (switched && this.settings.showIndicator) {
           const title = this.getLeafTitle(switched);
           this.showPill(`↺ ${title}`, true, true);
@@ -1105,6 +1395,7 @@ class MobileSwitchPlugin extends Plugin {
 
       const delta = this.getDirectionDelta(dx);
       const switched = this.switchTab(delta, true);
+      if (switched && g.zone === "navbar") this.navbarFeedback(true);
       if (switched && this.settings.showIndicator) {
         const title = this.getLeafTitle(switched);
         const label = delta < 0 ? `← ${title}` : `${title} →`;
@@ -1285,6 +1576,19 @@ class MobileSwitchSettingTab extends PluginSettingTab {
     containerEl.empty();
 
     containerEl.createEl("h2", { text: `Mobile Tab Switch v${this.plugin.manifest.version}` });
+
+    new Setting(containerEl)
+      .setName("Navigation island")
+      .setDesc("On phones, tap the island to show the navigation bar or swipe to switch tabs. The bar folds back after 3 seconds of inactivity. Turn off to keep the standard bar.")
+      .addToggle((toggle) =>
+        toggle
+          .setValue(this.plugin.settings.navbarIsland)
+          .onChange(async (value) => {
+            this.plugin.settings.navbarIsland = value;
+            this.plugin.syncNavbarIsland();
+            await this.plugin.saveSettings();
+          })
+      );
 
     new Setting(containerEl)
       .setName("Swipe up on toolbars → last tab")

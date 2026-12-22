@@ -4,6 +4,8 @@ Switch between open tabs on mobile using natural touch gestures, jump back to yo
 
 ## Features
 
+- **Navigation island** (phones, on by default). Tap the compact handle to expand the native navigation bar. It folds back after three idle seconds. Swipe directly on the handle to switch tabs without expanding it. The handle stays visible while scrolling and uses the current theme. Motion follows your reduced motion preference. Taps and successful bar swipes give haptic feedback on supported devices.
+- To restore the standard bar while keeping swipe gestures, turn off **Settings → Mobile Tab Switch → Navigation island**. Like other gesture preferences, this setting syncs with the plugin's state files.
 - **Swipe left / right** on the note area or bottom navigation bar to switch to the previous or next tab.
 - **Swipe up** on the mobile navigation bar or editor toolbar to toggle back to the **last active tab** (Alt-Tab style).
 - **Cursor, focus & keyboard preservation**: returning to a tab in Edit mode restores the exact cursor/selection, scroll position, and soft keyboard state.
@@ -13,7 +15,7 @@ Switch between open tabs on mobile using natural touch gestures, jump back to yo
 
 ## Installation
 
-### From Community Plugins (once published)
+### From Community Plugins
 1. Open **Settings → Community plugins → Browse**.
 2. Search for **Mobile Tab Switch**.
 3. Click **Install**, then **Enable**.

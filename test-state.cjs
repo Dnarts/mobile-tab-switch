@@ -77,3 +77,50 @@ test('both orders resolve ties identically without dropping long histories',asyn
   await a.sync(true);
   assert.equal(Object.keys(a.files).length,311);
 });
+
+test('navigation island defaults on, follows synced settings and cleans up once', async () => {
+  const Plugin = runInNewContext(fs.readFileSync('main.js', 'utf8') + '\nMobileSwitchPlugin', {
+    module: {}, crypto: webcrypto, window: {clearTimeout},
+    require: () => ({Plugin: class {}, PluginSettingTab: class {}})
+  });
+  const files = {'plugin/data.json': legacy('note', 12, 80)};
+  let installed = 0, removed = 0;
+  const start = async (cache, phone) => {
+    const plugin = new Plugin();
+    plugin.app = setup(files, cache).app;
+    plugin.manifest = {id, dir:'plugin'};
+    plugin.installNavbarIsland = () => {
+      installed++;
+      return () => { removed++; };
+    };
+    await plugin.loadSettings();
+    plugin.islandReady = phone;
+    plugin.syncNavbarIsland();
+    return plugin;
+  };
+  const cache = {};
+  const phone = await start(cache, true);
+  assert.equal(phone.settings.navbarIsland, true);
+  await phone.syncFromDisk();
+  assert.equal(installed, 1);
+  phone.settings.navbarIsland = false;
+  phone.syncNavbarIsland();
+  await phone.saveSettings();
+  assert.equal(removed, 1);
+  const restarted = await start(cache, true);
+  assert.equal(restarted.settings.navbarIsland, false);
+  assert.equal(installed, 1);
+  const desktop = await start({}, false);
+  assert.equal(desktop.settings.navbarIsland, false);
+  desktop.settings.navbarIsland = true;
+  await desktop.saveSettings();
+  assert.equal(installed, 1);
+  await restarted.syncFromDisk();
+  assert.equal(installed, 2);
+  assert.equal(value(restarted.savedFiles.note), 12);
+  restarted.islandReady = false;
+  restarted.syncNavbarIsland();
+  await restarted.flushSavedState();
+  assert.equal(removed, 2);
+  assert.equal(installed, 2);
+});
