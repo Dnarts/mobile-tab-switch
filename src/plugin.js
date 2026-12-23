@@ -181,16 +181,18 @@ class MobileSwitchPlugin extends Plugin {
     }
   }
 
-  // Android 1.16 keeps the working web controls in the document but normally
+  // Obsidian 1.16 keeps the working web controls in the document but normally
   // paints native views above them. Keep the native header, menus, sheets and
   // tab switcher. Yield only the two gesture surfaces to their web controls.
-  installAndroidBars() {
+  installMobileBars() {
     const native = this.app.nativeChrome;
     const nav = this.app.mobileNavbar;
     const editor = this.app.mobileToolbar;
-    if (!Platform.isAndroidApp || !native || !nav ||
-        typeof native.getAndroidToolbar !== "function" ||
-        typeof native.requestPost !== "function") return () => {};
+    const ios = Platform.isIosApp;
+    if ((!Platform.isAndroidApp && !ios) || Platform.isTablet || !native || !nav ||
+        typeof native.requestPost !== "function" ||
+        (ios ? typeof native.getNavbar !== "function" || typeof native.getToolbar !== "function"
+             : typeof native.getAndroidToolbar !== "function")) return () => {};
 
     const undo = [];
     const wrap = (owner, key, wrapMethod) => {
@@ -217,45 +219,65 @@ class MobileSwitchPlugin extends Plugin {
     };
     // These methods build the normal note bars only. Obsidian has a separate
     // renderer for the tab overview. Always call through to keep action state.
-    const plugin = this;
-    wrap(native, "getAndroidToolbar", original => function (...args) {
-      const state = original.apply(this, args);
-      // The native model has command IDs. Menu items only expose localized titles.
-      const options = state?.fab?.options;
-      plugin.baseMenuTitle = Array.isArray(options)
-        ? options.find(option => option.id === "bases:new-file")?.title : undefined;
-      const useWeb = !!(state && navigation());
-      set(nav.containerEl, "mobile-switch-web-nav", useWeb);
-      return useWeb && !state.hidden ? { ...state, hidden: true } : state;
-    });
     // The keyboard inset already positions the web toolbar. Sliding it by
     // the full IME height a second time makes it cross the bottom of the screen.
     const showEditor = () => {
       const useWeb = !!editing();
       set(editor?.wrapperEl, "mobile-switch-web-editor", useWeb);
       set(editor?.wrapperEl, "mobile-switch-soft-keyboard",
-        useWeb && !Platform.hasPhysicalKeyboard && !editor.isMultiWindowMode);
+        useWeb && !ios && !Platform.hasPhysicalKeyboard && !editor.isMultiWindowMode);
       return useWeb;
     };
     wrap(editor, "slideWithKeyboard", original => function (el, ...args) {
       if (el === editor.wrapperEl && showEditor()) return;
       return original.call(this, el, ...args);
     });
-    wrap(native, "getAndroidEditingToolbar", original => function (...args) {
-      const state = original.apply(this, args);
-      // After the first edit Android can paint a cached native bar while
-      // waiting for the DOM. Never flash it before our swipe surface.
-      if (showEditor() || (active() && state?.waiting && editor?.wrapperEl)) return null;
-      return state;
-    });
-    // The native sidebar buttons are outside the web header. Hide them with
-    // the title so they never float over a scrolled lesson or note.
-    const workspace = this.app.workspace;
-    wrap(native, "getAndroidHeader", original => function (...args) {
-      const state = original.apply(this, args);
-      const root = workspace.activeLeaf?.view?.containerEl;
-      return active() && root?.classList.contains("mobile-switch-bars-hidden") ? null : state;
-    });
+    if (ios) {
+      // iOS sends separate groups for the note, sidebars and tab overview.
+      // Only replace the regular note group, never a drawer or split view.
+      wrap(native, "getNavbar", original => function (...args) {
+        const state = original.apply(this, args);
+        if (args[1]) return state;
+        const useWeb = !!(!args[0] && state?.id === "navbar" && !state.hidden && navigation());
+        set(nav.containerEl, "mobile-switch-web-nav", useWeb);
+        return useWeb ? { ...state, hidden: true, interactive: false, swipesTabs: false } : state;
+      });
+      wrap(native, "getToolbar", original => function (...args) {
+        const state = original.apply(this, args);
+        if (!state || state.hidden || args[0]) {
+          set(editor?.wrapperEl, "mobile-switch-web-editor", false);
+          return state;
+        }
+        return showEditor() ? { ...state, hidden: true } : state;
+      });
+    } else {
+      const plugin = this;
+      wrap(native, "getAndroidToolbar", original => function (...args) {
+        const state = original.apply(this, args);
+        // The native model has command IDs. Menu items only expose localized titles.
+        const options = state?.fab?.options;
+        plugin.baseMenuTitle = Array.isArray(options)
+          ? options.find(option => option.id === "bases:new-file")?.title : undefined;
+        const useWeb = !!(state && navigation());
+        set(nav.containerEl, "mobile-switch-web-nav", useWeb);
+        return useWeb && !state.hidden ? { ...state, hidden: true } : state;
+      });
+      wrap(native, "getAndroidEditingToolbar", original => function (...args) {
+        const state = original.apply(this, args);
+        // After the first edit Android can paint a cached native bar while
+        // waiting for the DOM. Never flash it before our swipe surface.
+        if (showEditor() || (active() && state?.waiting && editor?.wrapperEl)) return null;
+        return state;
+      });
+      // The native sidebar buttons are outside the web header. Hide them with
+      // the title so they never float over a scrolled lesson or note.
+      const workspace = this.app.workspace;
+      wrap(native, "getAndroidHeader", original => function (...args) {
+        const state = original.apply(this, args);
+        const root = workspace.activeLeaf?.view?.containerEl;
+        return active() && root?.classList.contains("mobile-switch-bars-hidden") ? null : state;
+      });
+    }
     // A second recognizer was added to the web navigation bar in 1.16.
     wrap(nav.tabSwipe, "begin", original => function (...args) {
       if (navigation()) return false;
@@ -277,8 +299,12 @@ class MobileSwitchPlugin extends Plugin {
 
   createIslandMenu(nav) {
     const menu = nav.createNewMenu();
-    if (!this.settings.showBaseInMenu && this.baseMenuTitle && Array.isArray(menu?.items)) {
-      const index = menu.items.findIndex(item => item.titleEl?.textContent === this.baseMenuTitle);
+    if (!this.settings.showBaseInMenu && Array.isArray(menu?.items)) {
+      // iOS has no Android FAB options. Obsidian uses the table icon for
+      // bases:new-file in this menu, independently of the interface language.
+      const index = menu.items.findIndex(item => this.baseMenuTitle
+        ? item.titleEl?.textContent === this.baseMenuTitle
+        : item.iconEl?.querySelector?.("svg.lucide-table"));
       if (index >= 0) menu.items.splice(index, 1);
     }
     return menu;
@@ -488,7 +514,7 @@ class MobileSwitchPlugin extends Plugin {
     const observer = new MutationObserver(attach);
     observer.observe(document.body, { childList: true, subtree: true });
     attach();
-    const restoreAndroidBars = this.installAndroidBars();
+    const restoreMobileBars = this.installMobileBars();
     const controller = new AbortController();
     const listen = (type, handler, options) =>
       document.addEventListener(type, handler, { ...options, signal: controller.signal });
@@ -530,12 +556,12 @@ class MobileSwitchPlugin extends Plugin {
     listen("click", e => {
       if (!bar?.contains(e.target)) return;
       // The web "+" otherwise creates a blank tab. Ask Obsidian to build
-      // the same localized action list as its Android floating button.
+      // the localized action list for the current phone.
       const plus = e.target.closest?.(".mobile-navbar-action-new-tab");
       const nav = this.app.mobileNavbar;
       if (plus && bar === nav?.containerEl && bar.classList.contains(expanded) &&
-          bar.classList.contains("mobile-switch-web-nav") &&
-          document.body.classList.contains("has-native-chrome") &&
+          ((bar.classList.contains("mobile-switch-web-nav") &&
+            document.body.classList.contains("has-native-chrome")) || Platform.isIosApp) &&
           typeof nav.createNewMenu === "function") {
         if (creationMenu || (dragged && e.detail !== 0)) {
           e.preventDefault();
@@ -578,7 +604,7 @@ class MobileSwitchPlugin extends Plugin {
       observer.disconnect();
       detach();
       island.remove();
-      restoreAndroidBars();
+      restoreMobileBars();
       defs.remove();
       bar = null;
     };
@@ -645,9 +671,9 @@ class MobileSwitchPlugin extends Plugin {
         if (!header || (target === view.frame && !bar)) return;
         // Reserve space INSIDE the scrollable document once. Switching direction
         // then only moves the chrome, never the scroller or the iframe.
-        // Native Android Markdown already scrolls under a fixed header.
+        // Native mobile Markdown already scrolls under a fixed header.
         // Repositioning view-content on touch would apply the safe area twice.
-        const nativeLayout = !bar && Platform.isAndroidApp &&
+        const nativeLayout = !bar && (Platform.isAndroidApp || Platform.isIosApp) &&
           document.body.matches(".has-native-chrome.is-phone") &&
           getComputedStyle(header).position === "fixed";
         const padding = nativeLayout ? 0 : parseFloat(getComputedStyle(target).paddingTop) || 0;
@@ -1616,7 +1642,7 @@ class MobileSwitchSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("Navigation island")
-      .setDesc("On phones, tap the island to show the navigation bar or swipe to switch tabs. The bar folds back after 3 seconds of inactivity. On Android with Native interface, the two lower bars use Obsidian’s web controls for gestures. Turn off to restore the standard bars.")
+      .setDesc("On phones, tap the island to show the navigation bar or swipe to switch tabs. The bar folds back after 3 seconds of inactivity. With Native interface enabled on Android or iPhone, the two lower bars use Obsidian’s web controls for gestures. Turn off to restore the standard bars.")
       .addToggle((toggle) =>
         toggle
           .setValue(this.plugin.settings.navbarIsland)
@@ -1629,7 +1655,7 @@ class MobileSwitchSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("Show Base in the + menu")
-      .setDesc("Include Base in the navigation island’s creation menu on Android with Native interface enabled.")
+      .setDesc("Include Base in the navigation island’s creation menu on iPhone and on Android with Native interface enabled.")
       .addToggle((toggle) =>
         toggle
           .setValue(this.plugin.settings.showBaseInMenu)

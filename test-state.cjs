@@ -155,7 +155,7 @@ test('Android native mode yields only the gesture bars and restores the host on 
     mobileToolbar:{wrapperEl:toolbar,isVisible:true,keyboardHeight:299,slideWithKeyboard:()=>"original"},
     workspace:{activeLeaf:{view:{containerEl:header}}}
   };
-  const restore = plugin.installAndroidBars();
+  const restore = plugin.installMobileBars();
   bar.querySelector = () => null;
   assert.equal(native.getAndroidToolbar(),model);
   const items = ["Заметка", "Холст", "База", "Capture"].map(textContent => ({titleEl:{textContent}}));
@@ -199,4 +199,47 @@ test('Android native mode yields only the gesture bars and restores the host on 
   assert.equal(swipe.begin,originalBegin);
   assert.equal(bar.classList.contains('mobile-switch-web-nav'),false);
   assert.equal(toolbar.classList.contains('mobile-switch-web-editor'),false);
+});
+
+test('iPhone island uses only note controls and restores native handlers', () => {
+  const element = (...names) => {
+    const set = new Set(names);
+    return {isConnected:true,offsetWidth:320,querySelector:()=>({}),
+      classList:{contains:k=>set.has(k),toggle:(k,on)=>on?set.add(k):set.delete(k)}};
+  };
+  const document = {body:element('has-native-chrome')};
+  const Platform = {isIosApp:true, isPhone:true};
+  const Plugin = runInNewContext(fs.readFileSync('main.js','utf8')+'\nMobileSwitchPlugin', {
+    module:{}, document, require:()=>({Plugin:class{},PluginSettingTab:class{},Platform})
+  });
+  const bar=element(),toolbar=element();
+  const note={id:'navbar',hidden:false,interactive:true,swipesTabs:true};
+  const native={getNavbar:()=>note,getToolbar:()=>({hidden:false}),requestPost(){}};
+  const original={...native},editor={wrapperEl:toolbar,isVisible:true,slideWithKeyboard:()=>true};
+  const plugin=new Plugin();
+  plugin.app={nativeChrome:native,mobileNavbar:{containerEl:bar},mobileToolbar:editor};
+  const restore=plugin.installMobileBars();
+  assert.equal(native.getNavbar().hidden,true);
+  assert.equal(native.getNavbar('right'),note);
+  assert.equal(native.getNavbar(null,true),note);
+  assert.equal(note.hidden,false);
+  assert.equal(native.getToolbar().hidden,true);
+  assert.equal(toolbar.classList.contains('mobile-switch-web-editor'),true);
+  assert.equal(toolbar.classList.contains('mobile-switch-soft-keyboard'),false);
+  assert.equal(native.getToolbar(true).hidden,false);
+  assert.equal(toolbar.classList.contains('mobile-switch-web-editor'),false);
+  const base={iconEl:{querySelector:s=>s==='svg.lucide-table'}};
+  const nav={createNewMenu:()=>({items:[{},base,{}]})};
+  plugin.settings={showBaseInMenu:false};
+  assert.equal(plugin.createIslandMenu(nav).items.includes(base),false);
+  plugin.settings.showBaseInMenu=true;
+  assert.equal(plugin.createIslandMenu(nav).items.includes(base),true);
+  document.body.classList.toggle('has-native-bar',true);
+  assert.equal(native.getNavbar(),note);
+  assert.equal(editor.slideWithKeyboard(toolbar),true);
+  restore();
+  assert.deepEqual(native,original);
+  Platform.isTablet=true;
+  plugin.installMobileBars()();
+  assert.deepEqual(native,original);
 });

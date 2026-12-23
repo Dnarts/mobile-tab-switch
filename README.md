@@ -10,7 +10,7 @@ Swipe up on the toolbar above the keyboard to check your last tab. Swipe across 
 
 - **Navigation island** (phones, on by default). Tap the compact handle to expand the native navigation bar. It folds back after three idle seconds. Swipe directly on the handle to switch tabs without expanding it. The handle stays visible while scrolling and uses the current theme. Motion follows your reduced motion preference. Taps and successful bar swipes give haptic feedback on supported devices.
 - To restore the standard bar while keeping swipe gestures, turn off **Settings → Mobile Tab Switch → Navigation island**. Like other gesture preferences, this setting syncs with the plugin's state files.
-- On Android with Native interface enabled, tap **+** on the expanded island to create a file. To include Base, enable **Settings → Mobile Tab Switch → Show Base in the + menu**. It is off by default.
+- On iPhone or Android with Native interface enabled, tap **+** on the expanded island to create a file. To include Base, enable **Settings → Mobile Tab Switch → Show Base in the + menu**. It is off by default.
 - **Swipe left / right** on the note area or bottom navigation bar to switch to the previous or next tab.
 - **Swipe up** on the mobile navigation bar or editor toolbar to toggle back to the **last active tab** (Alt-Tab style).
 - **Cursor, focus & keyboard preservation**: returning to a tab in Edit mode restores the exact cursor/selection, scroll position, and soft keyboard state.

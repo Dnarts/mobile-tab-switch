@@ -133,7 +133,7 @@ body.is-mobile:not(.is-tablet) .mobile-navbar.mobile-switch-folded > button.mobi
   }
 }
 
-/* Android 1.16 normally hides these web controls while native views are on. */
+/* Obsidian 1.16 normally hides these web controls while native views are on. */
 body.is-mobile.is-phone.has-native-chrome .mobile-navbar.mobile-switch-web-nav,
 body.is-mobile.is-phone.has-native-chrome .mobile-toolbar.mobile-switch-web-editor {
   visibility: visible;
@@ -157,7 +157,7 @@ body.is-android.is-phone.has-native-chrome .mobile-toolbar.mobile-switch-web-edi
   top: calc(100vh - var(--keyboard-height, 0px) - min(var(--mobile-toolbar-height), var(--keyboard-height, 0px)));
 }
 @media (prefers-reduced-motion: no-preference) {
-  body.is-android.is-phone.has-native-chrome .mobile-toolbar.mobile-switch-web-editor {
+  body.is-phone.has-native-chrome .mobile-toolbar.mobile-switch-web-editor {
     animation: mobile-switch-editor-enter 95ms ease-out;
   }
 }
