@@ -132,3 +132,13 @@ body.is-mobile:not(.is-tablet) .mobile-navbar.mobile-switch-folded > button.mobi
     transition: opacity 155ms ease-out 60ms, scale 390ms cubic-bezier(.18,.9,.22,1.17) 35ms, filter 180ms ease-out 55ms;
   }
 }
+
+/* Android 1.16 normally hides these web controls while native views are on. */
+body.is-mobile.is-phone.has-native-chrome .mobile-navbar.mobile-switch-web-nav,
+body.is-mobile.is-phone.has-native-chrome .mobile-toolbar.mobile-switch-web-editor {
+  visibility: visible;
+}
+body.is-mobile.is-phone.is-hidden-nav .mobile-navbar:is(.mobile-switch-folded,.mobile-switch-expanded) {
+  translate: var(--ms-island-shift, none);
+  opacity: 1;
+}

@@ -124,3 +124,51 @@ test('navigation island defaults on, follows synced settings and cleans up once'
   assert.equal(removed, 2);
   assert.equal(installed, 2);
 });
+
+test('Android native mode yields only the gesture bars and restores the host on unload', () => {
+  const element = (...names) => {
+    const set = new Set(names);
+    return {isConnected:true, offsetWidth:320, querySelector:() => ({}),
+      classList:{contains:k=>set.has(k),toggle:(k,on)=>on?set.add(k):set.delete(k)}};
+  };
+  const document = {body:element('has-native-chrome')};
+  const Plugin = runInNewContext(fs.readFileSync('main.js','utf8')+'\nMobileSwitchPlugin', {
+    module:{}, document, require:()=>({Plugin:class{},PluginSettingTab:class{},Platform:{isAndroidApp:true}})
+  });
+  const bar = element(), toolbar = element(), header = element();
+  const model = {hidden:false};
+  const native = {
+    requestPost(){}, getAndroidToolbar:()=>model, getAndroidHeader:()=>model,
+    getAndroidEditingToolbar:()=>model, getAndroidTabSwitcherToolbar:()=>model
+  };
+  const swipe = {begin:()=>true};
+  const original = {...native}, originalBegin = swipe.begin;
+  const plugin = new Plugin();
+  plugin.app = {
+    nativeChrome:native, mobileNavbar:{containerEl:bar,tabSwipe:swipe},
+    mobileToolbar:{wrapperEl:toolbar,isVisible:true},
+    workspace:{activeLeaf:{view:{containerEl:header}}}
+  };
+  const restore = plugin.installAndroidBars();
+  bar.querySelector = () => null;
+  assert.equal(native.getAndroidToolbar(),model);
+  bar.querySelector = () => ({});
+  assert.equal(native.getAndroidToolbar().hidden,true);
+  assert.equal(model.hidden,false);
+  assert.equal(swipe.begin(),false);
+  assert.equal(native.getAndroidEditingToolbar(),null);
+  assert.equal(native.getAndroidTabSwitcherToolbar(),model);
+  assert.equal(native.getAndroidHeader(),model);
+  header.classList.toggle('mobile-switch-bars-hidden',true);
+  assert.equal(native.getAndroidHeader(),null);
+  toolbar.isConnected = false;
+  assert.equal(native.getAndroidEditingToolbar(),model);
+  document.body.classList.toggle('has-native-chrome',false);
+  assert.equal(native.getAndroidToolbar(),model);
+  assert.equal(swipe.begin(),true);
+  restore();
+  assert.deepEqual(native,original);
+  assert.equal(swipe.begin,originalBegin);
+  assert.equal(bar.classList.contains('mobile-switch-web-nav'),false);
+  assert.equal(toolbar.classList.contains('mobile-switch-web-editor'),false);
+});

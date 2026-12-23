@@ -180,6 +180,79 @@ class MobileSwitchPlugin extends Plugin {
     }
   }
 
+  // Android 1.16 keeps the working web controls in the document but normally
+  // paints native views above them. Keep the native header, menus, sheets and
+  // tab switcher. Yield only the two gesture surfaces to their web controls.
+  installAndroidBars() {
+    const native = this.app.nativeChrome;
+    const nav = this.app.mobileNavbar;
+    const editor = this.app.mobileToolbar;
+    if (!Platform.isAndroidApp || !native || !nav ||
+        typeof native.getAndroidToolbar !== "function" ||
+        typeof native.requestPost !== "function") return () => {};
+
+    const undo = [];
+    const wrap = (owner, key, wrapMethod) => {
+      if (typeof owner?.[key] !== "function") return false;
+      const previous = Object.getOwnPropertyDescriptor(owner, key);
+      const replacement = wrapMethod(owner[key]);
+      owner[key] = replacement;
+      undo.push(() => {
+        if (owner[key] !== replacement) return;
+        if (previous) Object.defineProperty(owner, key, previous);
+        else delete owner[key];
+      });
+      return true;
+    };
+    const active = () => document.body.classList.contains("has-native-chrome") &&
+      !document.body.classList.contains("is-tablet") &&
+      !document.body.classList.contains("has-native-bar");
+    const navigation = () => active() && nav.containerEl?.isConnected &&
+      nav.containerEl.querySelector(".mobile-switch-island") && nav.containerEl.offsetWidth > 0;
+    const editing = () => active() && editor?.isVisible && editor.wrapperEl?.isConnected &&
+      editor.wrapperEl.offsetWidth > 0 && editor.wrapperEl.querySelector(".mobile-toolbar-option");
+    const set = (el, name, enabled) => {
+      if (el && el.classList.contains(name) !== enabled) el.classList.toggle(name, enabled);
+    };
+    // These methods build the normal note bars only. Obsidian has a separate
+    // renderer for the tab overview. Always call through to keep action state.
+    wrap(native, "getAndroidToolbar", original => function (...args) {
+      const state = original.apply(this, args);
+      const useWeb = !!(state && navigation());
+      set(nav.containerEl, "mobile-switch-web-nav", useWeb);
+      return useWeb && !state.hidden ? { ...state, hidden: true } : state;
+    });
+    wrap(native, "getAndroidEditingToolbar", original => function (...args) {
+      const state = original.apply(this, args);
+      const useWeb = !!editing();
+      set(editor?.wrapperEl, "mobile-switch-web-editor", useWeb);
+      return useWeb ? null : state;
+    });
+    // The native sidebar buttons are outside the web header. Hide them with
+    // the title so they never float over a scrolled lesson or note.
+    const workspace = this.app.workspace;
+    wrap(native, "getAndroidHeader", original => function (...args) {
+      const state = original.apply(this, args);
+      const root = workspace.activeLeaf?.view?.containerEl;
+      return active() && root?.classList.contains("mobile-switch-bars-hidden") ? null : state;
+    });
+    // A second recognizer was added to the web navigation bar in 1.16.
+    wrap(nav.tabSwipe, "begin", original => function (...args) {
+      if (navigation()) return false;
+      return original.apply(this, args);
+    });
+    const refresh = () => native.requestPost();
+    this.refreshNativeBars = refresh;
+    refresh();
+    return () => {
+      this.refreshNativeBars = null;
+      for (const restore of undo.reverse()) restore();
+      set(nav.containerEl, "mobile-switch-web-nav", false);
+      set(editor?.wrapperEl, "mobile-switch-web-editor", false);
+      refresh();
+    };
+  }
+
   installNavbarIsland() {
     // Keep the native navbar in the layout. Its safe area and gesture zone
     // also apply to the handle, including swipes to the last active tab.
@@ -372,6 +445,7 @@ class MobileSwitchPlugin extends Plugin {
     const observer = new MutationObserver(attach);
     observer.observe(document.body, { childList: true, subtree: true });
     attach();
+    const restoreAndroidBars = this.installAndroidBars();
     const controller = new AbortController();
     const listen = (type, handler, options) =>
       document.addEventListener(type, handler, { ...options, signal: controller.signal });
@@ -430,6 +504,7 @@ class MobileSwitchPlugin extends Plugin {
       observer.disconnect();
       detach();
       island.remove();
+      restoreAndroidBars();
       defs.remove();
       bar = null;
     };
@@ -464,6 +539,7 @@ class MobileSwitchPlugin extends Plugin {
           state.key === keyFor(view)) root.classList.add(parked);
       observer.disconnect();
       root.classList.remove(hidden, restoring, "mobile-switch-overlay");
+      this.refreshNativeBars?.();
       root.style.removeProperty("--ms-top");
       root.style.removeProperty("--ms-travel");
       target.style.removeProperty("--ms-padding");
@@ -526,6 +602,15 @@ class MobileSwitchPlugin extends Plugin {
         state = { leaf, view, root, target, key, saved, anchor: y, observer,
           settleUntil: returning ? performance.now() + 400 : 0 };
         root.classList.add("mobile-switch-overlay");
+        // Android can report scrollY=0 while a previously hidden iframe is
+        // being laid out. Ask the viewer to resume its own in-memory position
+        // immediately, before its normal async disk read can race a zero save.
+        // Leave the reveal token and the final synced position to the viewer.
+        if (bar && returning && Platform.isAndroidApp && !view.tail?.includes("#") &&
+            document.body.classList.contains("has-native-chrome") && view.port &&
+            typeof view.restoreScroll === "function") {
+          view.port.postMessage({ kind: "restoreScroll", scrollPos: null, hash: false });
+        }
         measure();
         observer.observe(header);
         observer.observe(view.contentEl);
@@ -535,6 +620,7 @@ class MobileSwitchPlugin extends Plugin {
         if (saved.hidden) {
           // Restore before the first paint, without replaying the slide.
           root.classList.add(restoring, hidden);
+          this.refreshNativeBars?.();
           const current = state;
           requestAnimationFrame(() => requestAnimationFrame(() => {
             if (current === state && target.getClientRects().length) root.classList.remove(restoring, parked);
@@ -554,10 +640,12 @@ class MobileSwitchPlugin extends Plugin {
       if (y <= 2 || (collapsed && delta <= -8)) {
         state.saved.hidden = false;
         root.classList.remove(hidden, parked, restoring);
+        if (collapsed) this.refreshNativeBars?.();
         state.anchor = y;
       } else if (!collapsed && delta >= 20 && y >= Math.max(32, state.inset)) {
         state.saved.hidden = true;
         root.classList.add(hidden);
+        this.refreshNativeBars?.();
         state.anchor = y;
       } else {
         state.anchor = collapsed ? Math.max(state.anchor, y) : Math.min(state.anchor, y);
@@ -1449,7 +1537,7 @@ class MobileSwitchSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("Navigation island")
-      .setDesc("On phones, tap the island to show the navigation bar or swipe to switch tabs. The bar folds back after 3 seconds of inactivity. Turn off to keep the standard bar.")
+      .setDesc("On phones, tap the island to show the navigation bar or swipe to switch tabs. The bar folds back after 3 seconds of inactivity. On Android with Native interface, the two lower bars use Obsidian’s web controls for gestures. Turn off to restore the standard bars.")
       .addToggle((toggle) =>
         toggle
           .setValue(this.plugin.settings.navbarIsland)
