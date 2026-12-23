@@ -101,6 +101,8 @@ test('navigation island defaults on, follows synced settings and cleans up once'
   const cache = {};
   const phone = await start(cache, true);
   assert.equal(phone.settings.navbarIsland, true);
+  assert.equal(phone.settings.showBaseInMenu, false);
+  phone.settings.showBaseInMenu = true;
   await phone.syncFromDisk();
   assert.equal(installed, 1);
   phone.settings.navbarIsland = false;
@@ -109,6 +111,10 @@ test('navigation island defaults on, follows synced settings and cleans up once'
   assert.equal(removed, 1);
   const restarted = await start(cache, true);
   assert.equal(restarted.settings.navbarIsland, false);
+  assert.equal(restarted.settings.showBaseInMenu, true);
+  restarted.settings.showBaseInMenu = false;
+  await restarted.saveSettings();
+  assert.equal((await start(cache, false)).settings.showBaseInMenu, false);
   assert.equal(installed, 1);
   const desktop = await start({}, false);
   assert.equal(desktop.settings.navbarIsland, false);
@@ -136,7 +142,7 @@ test('Android native mode yields only the gesture bars and restores the host on 
     module:{}, document, require:()=>({Plugin:class{},PluginSettingTab:class{},Platform:{isAndroidApp:true}})
   });
   const bar = element(), toolbar = element(), header = element();
-  const model = {hidden:false};
+  const model = {hidden:false,fab:{options:[{id:"bases:new-file",title:"База"}]}};
   const native = {
     requestPost(){}, getAndroidToolbar:()=>model, getAndroidHeader:()=>model,
     getAndroidEditingToolbar:()=>model, getAndroidTabSwitcherToolbar:()=>model
@@ -146,12 +152,20 @@ test('Android native mode yields only the gesture bars and restores the host on 
   const plugin = new Plugin();
   plugin.app = {
     nativeChrome:native, mobileNavbar:{containerEl:bar,tabSwipe:swipe},
-    mobileToolbar:{wrapperEl:toolbar,isVisible:true},
+    mobileToolbar:{wrapperEl:toolbar,isVisible:true,keyboardHeight:299,slideWithKeyboard:()=>"original"},
     workspace:{activeLeaf:{view:{containerEl:header}}}
   };
   const restore = plugin.installAndroidBars();
   bar.querySelector = () => null;
   assert.equal(native.getAndroidToolbar(),model);
+  const items = ["Заметка", "Холст", "База", "Capture"].map(textContent => ({titleEl:{textContent}}));
+  const nav = {createNewMenu:() => ({items:items.slice()})};
+  plugin.settings = {showBaseInMenu:false};
+  assert.deepEqual(plugin.createIslandMenu(nav).items,[items[0],items[1],items[3]]);
+  plugin.settings.showBaseInMenu = true;
+  assert.deepEqual(plugin.createIslandMenu(nav).items,items);
+  plugin.settings.showBaseInMenu = false;
+  assert.deepEqual(plugin.createIslandMenu({createNewMenu:()=>({items:[items[1]]})}).items,[items[1]]);
   bar.querySelector = () => ({});
   assert.equal(native.getAndroidToolbar().hidden,true);
   assert.equal(model.hidden,false);
@@ -161,13 +175,27 @@ test('Android native mode yields only the gesture bars and restores the host on 
   assert.equal(native.getAndroidHeader(),model);
   header.classList.toggle('mobile-switch-bars-hidden',true);
   assert.equal(native.getAndroidHeader(),null);
+  const editor = plugin.app.mobileToolbar;
+  assert.equal(editor.slideWithKeyboard(toolbar,299),undefined);
+  assert.equal(editor.slideWithKeyboard(bar,299),"original");
+  assert.equal(toolbar.classList.contains("mobile-switch-soft-keyboard"),true);
+  editor.keyboardHeight = 0;
+  assert.equal(native.getAndroidEditingToolbar(),null);
+  assert.equal(toolbar.classList.contains("mobile-switch-soft-keyboard"),true);
+  editor.isMultiWindowMode = true;
+  native.getAndroidEditingToolbar();
+  assert.equal(toolbar.classList.contains("mobile-switch-soft-keyboard"),false);
   toolbar.isConnected = false;
+  model.waiting = true;
+  assert.equal(native.getAndroidEditingToolbar(),null);
+  delete model.waiting;
   assert.equal(native.getAndroidEditingToolbar(),model);
   document.body.classList.toggle('has-native-chrome',false);
   assert.equal(native.getAndroidToolbar(),model);
   assert.equal(swipe.begin(),true);
   restore();
   assert.deepEqual(native,original);
+  assert.equal(editor.slideWithKeyboard(toolbar,299),"original");
   assert.equal(swipe.begin,originalBegin);
   assert.equal(bar.classList.contains('mobile-switch-web-nav'),false);
   assert.equal(toolbar.classList.contains('mobile-switch-web-editor'),false);

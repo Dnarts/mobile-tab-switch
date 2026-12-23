@@ -14,6 +14,7 @@ const DEFAULT_SETTINGS = {
   invertDirection: false,
   swipeUpLastTab: true,
   navbarIsland: true,
+  showBaseInMenu: false,
   mobileOnly: false,
 };
 
@@ -216,17 +217,36 @@ class MobileSwitchPlugin extends Plugin {
     };
     // These methods build the normal note bars only. Obsidian has a separate
     // renderer for the tab overview. Always call through to keep action state.
+    const plugin = this;
     wrap(native, "getAndroidToolbar", original => function (...args) {
       const state = original.apply(this, args);
+      // The native model has command IDs. Menu items only expose localized titles.
+      const options = state?.fab?.options;
+      plugin.baseMenuTitle = Array.isArray(options)
+        ? options.find(option => option.id === "bases:new-file")?.title : undefined;
       const useWeb = !!(state && navigation());
       set(nav.containerEl, "mobile-switch-web-nav", useWeb);
       return useWeb && !state.hidden ? { ...state, hidden: true } : state;
     });
-    wrap(native, "getAndroidEditingToolbar", original => function (...args) {
-      const state = original.apply(this, args);
+    // The keyboard inset already positions the web toolbar. Sliding it by
+    // the full IME height a second time makes it cross the bottom of the screen.
+    const showEditor = () => {
       const useWeb = !!editing();
       set(editor?.wrapperEl, "mobile-switch-web-editor", useWeb);
-      return useWeb ? null : state;
+      set(editor?.wrapperEl, "mobile-switch-soft-keyboard",
+        useWeb && !Platform.hasPhysicalKeyboard && !editor.isMultiWindowMode);
+      return useWeb;
+    };
+    wrap(editor, "slideWithKeyboard", original => function (el, ...args) {
+      if (el === editor.wrapperEl && showEditor()) return;
+      return original.call(this, el, ...args);
+    });
+    wrap(native, "getAndroidEditingToolbar", original => function (...args) {
+      const state = original.apply(this, args);
+      // After the first edit Android can paint a cached native bar while
+      // waiting for the DOM. Never flash it before our swipe surface.
+      if (showEditor() || (active() && state?.waiting && editor?.wrapperEl)) return null;
+      return state;
     });
     // The native sidebar buttons are outside the web header. Hide them with
     // the title so they never float over a scrolled lesson or note.
@@ -246,11 +266,22 @@ class MobileSwitchPlugin extends Plugin {
     refresh();
     return () => {
       this.refreshNativeBars = null;
+      this.baseMenuTitle = undefined;
       for (const restore of undo.reverse()) restore();
       set(nav.containerEl, "mobile-switch-web-nav", false);
       set(editor?.wrapperEl, "mobile-switch-web-editor", false);
+      set(editor?.wrapperEl, "mobile-switch-soft-keyboard", false);
       refresh();
     };
+  }
+
+  createIslandMenu(nav) {
+    const menu = nav.createNewMenu();
+    if (!this.settings.showBaseInMenu && this.baseMenuTitle && Array.isArray(menu?.items)) {
+      const index = menu.items.findIndex(item => item.titleEl?.textContent === this.baseMenuTitle);
+      if (index >= 0) menu.items.splice(index, 1);
+    }
+    return menu;
   }
 
   installNavbarIsland() {
@@ -511,7 +542,7 @@ class MobileSwitchPlugin extends Plugin {
           e.stopPropagation();
           return;
         }
-        const menu = nav.createNewMenu();
+        const menu = this.createIslandMenu(nav);
         if (typeof menu?.showAtPosition === "function") {
           const rect = plus.getBoundingClientRect();
           menu.showAtPosition({ x: rect.left + rect.width / 2, y: rect.top });
@@ -1592,6 +1623,18 @@ class MobileSwitchSettingTab extends PluginSettingTab {
           .onChange(async (value) => {
             this.plugin.settings.navbarIsland = value;
             this.plugin.syncNavbarIsland();
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("Show Base in the + menu")
+      .setDesc("Include Base in the navigation island’s creation menu on Android with Native interface enabled.")
+      .addToggle((toggle) =>
+        toggle
+          .setValue(this.plugin.settings.showBaseInMenu)
+          .onChange(async (value) => {
+            this.plugin.settings.showBaseInMenu = value;
             await this.plugin.saveSettings();
           })
       );

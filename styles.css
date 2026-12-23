@@ -150,3 +150,18 @@ body.is-android.is-phone.has-native-chrome.is-floating-nav .mobile-navbar:is(.mo
   margin-bottom: calc(var(--navbar-bottom-offset) - 2px - max(0px, var(--ms-keyboard) - var(--ms-rest-inset, 0px)));
   transition-property: opacity, translate;
 }
+
+/* The IME inset can clear a frame before Obsidian detaches the toolbar.
+   Keep that last frame outside the viewport, including on a fast dismissal. */
+body.is-android.is-phone.has-native-chrome .mobile-toolbar.mobile-switch-web-editor.mobile-switch-soft-keyboard {
+  top: calc(100vh - var(--keyboard-height, 0px) - min(var(--mobile-toolbar-height), var(--keyboard-height, 0px)));
+}
+@media (prefers-reduced-motion: no-preference) {
+  body.is-android.is-phone.has-native-chrome .mobile-toolbar.mobile-switch-web-editor {
+    animation: mobile-switch-editor-enter 95ms ease-out;
+  }
+}
+@keyframes mobile-switch-editor-enter {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
