@@ -413,6 +413,7 @@ class MobileSwitchPlugin extends Plugin {
     const folded = "mobile-switch-folded";
     const expanded = "mobile-switch-expanded";
     let bar = null, timer = 0, press = null, dragged = false;
+    let creationMenu = null, restInset = 0;
     let frame = 0, last = 0, progress = 0, velocity = 0, goal = 0;
     let width = 0, height = 0, radius = 0;
     let pull = null;
@@ -462,6 +463,13 @@ class MobileSwitchPlugin extends Plugin {
       width = bar.offsetWidth;
       height = bar.offsetHeight;
       const css = getComputedStyle(bar);
+      // Android temporarily reports the IME height as the entire bottom
+      // safe area. Remember the system inset across navbar detachment.
+      if (Platform.isAndroidApp && document.body.classList.contains("has-native-chrome")) {
+        if (parseFloat(css.getPropertyValue("--keyboard-height")) === 0)
+          restInset = parseFloat(css.getPropertyValue("--safe-area-inset-bottom")) || 0;
+        bar.style.setProperty("--ms-rest-inset", restInset + "px");
+      }
       // WebView needs a nonzero viewport for referenced SVG masks.
       defs.setAttribute("width", String(width));
       defs.setAttribute("height", String(height));
@@ -533,6 +541,9 @@ class MobileSwitchPlugin extends Plugin {
         bar.style.setProperty("--ms-nav-mask", maskURL);
     });
     const detach = () => {
+      const menu = creationMenu;
+      creationMenu = null;
+      menu?.hide?.();
       stop();
       resize.disconnect();
       restore.disconnect();
@@ -541,6 +552,7 @@ class MobileSwitchPlugin extends Plugin {
       press = null;
       bar?.classList.remove(folded, expanded, "mobile-switch-masked");
       bar?.style.removeProperty("--ms-nav-mask");
+      bar?.style.removeProperty("--ms-rest-inset");
       bar?.style.removeProperty("--ms-island-scale");
       bar?.style.removeProperty("--ms-island-shift");
     };
@@ -553,7 +565,7 @@ class MobileSwitchPlugin extends Plugin {
     };
     const restart = () => {
       window.clearTimeout(timer);
-      if (bar && !bar.classList.contains(folded) && !press)
+      if (bar && !bar.classList.contains(folded) && !press && !creationMenu)
         timer = window.setTimeout(collapse, 3000);
     };
     const attach = () => {
@@ -616,6 +628,37 @@ class MobileSwitchPlugin extends Plugin {
     listen("pointercancel", release, capture);
     listen("click", e => {
       if (!bar?.contains(e.target)) return;
+      // The web "+" otherwise creates a blank tab. Ask Obsidian to build
+      // the same localized action list as its Android floating button.
+      const plus = e.target.closest?.(".mobile-navbar-action-new-tab");
+      const nav = this.app.mobileNavbar;
+      if (plus && bar === nav?.containerEl && bar.classList.contains(expanded) &&
+          bar.classList.contains("mobile-switch-web-nav") &&
+          document.body.classList.contains("has-native-chrome") &&
+          typeof nav.createNewMenu === "function") {
+        if (creationMenu || (dragged && e.detail !== 0)) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
+        const menu = nav.createNewMenu();
+        if (typeof menu?.showAtPosition === "function") {
+          const rect = plus.getBoundingClientRect();
+          menu.showAtPosition({ x: rect.left + rect.width / 2, y: rect.top });
+          if (typeof menu.onHide === "function") {
+            creationMenu = menu;
+            menu.onHide(() => {
+              if (creationMenu !== menu) return;
+              creationMenu = null;
+              restart();
+            });
+          }
+          e.preventDefault();
+          e.stopPropagation();
+          restart();
+          return;
+        }
+      }
       if (island.contains(e.target)) {
         e.preventDefault();
         e.stopPropagation();
@@ -668,7 +711,7 @@ class MobileSwitchPlugin extends Plugin {
       if (state.saved.hidden && view.getViewType() === "vault-html-browser-view" &&
           state.key === keyFor(view)) root.classList.add(parked);
       observer.disconnect();
-      root.classList.remove(hidden, restoring, "mobile-switch-overlay");
+      root.classList.remove(hidden, restoring, "mobile-switch-overlay", "mobile-switch-fixed-header");
       this.refreshNativeBars?.();
       root.style.removeProperty("--ms-top");
       root.style.removeProperty("--ms-travel");
@@ -701,7 +744,12 @@ class MobileSwitchPlugin extends Plugin {
         if (!header || (target === view.frame && !bar)) return;
         // Reserve space INSIDE the scrollable document once. Switching direction
         // then only moves the chrome, never the scroller or the iframe.
-        const padding = parseFloat(getComputedStyle(target).paddingTop) || 0;
+        // Native Android Markdown already scrolls under a fixed header.
+        // Repositioning view-content on touch would apply the safe area twice.
+        const nativeLayout = !bar && Platform.isAndroidApp &&
+          document.body.matches(".has-native-chrome.is-phone") &&
+          getComputedStyle(header).position === "fixed";
+        const padding = nativeLayout ? 0 : parseFloat(getComputedStyle(target).paddingTop) || 0;
         const measure = () => {
           if (state?.target !== target) return;
           const style = getComputedStyle(header);
@@ -717,7 +765,7 @@ class MobileSwitchPlugin extends Plugin {
           root.style.setProperty("--ms-top", top + "px");
           root.style.setProperty("--ms-travel", travel + "px");
           if (bar) view.port?.postMessage({kind: "viewportInset", top: inset});
-          else {
+          else if (!nativeLayout) {
             const extra = fixed ? -safe : inset;
             target.style.setProperty("--ms-padding", Math.max(0, padding + extra) + "px");
           }
@@ -731,7 +779,7 @@ class MobileSwitchPlugin extends Plugin {
         }
         state = { leaf, view, root, target, key, saved, anchor: y, observer,
           settleUntil: returning ? performance.now() + 400 : 0 };
-        root.classList.add("mobile-switch-overlay");
+        root.classList.add(nativeLayout ? "mobile-switch-fixed-header" : "mobile-switch-overlay");
         // Android can report scrollY=0 while a previously hidden iframe is
         // being laid out. Ask the viewer to resume its own in-memory position
         // immediately, before its normal async disk read can race a zero save.
@@ -745,7 +793,7 @@ class MobileSwitchPlugin extends Plugin {
         observer.observe(header);
         observer.observe(view.contentEl);
         if (bar) observer.observe(bar);
-        target.classList.add("mobile-switch-scroll");
+        if (!nativeLayout) target.classList.add("mobile-switch-scroll");
         if (!saved.hidden) root.classList.remove(parked);
         if (saved.hidden) {
           // Restore before the first paint, without replaying the slide.

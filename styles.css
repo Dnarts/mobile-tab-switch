@@ -51,13 +51,13 @@ body.is-mobile :is(.workspace, .mod-root) .mobile-switch-overlay > .vhb-view > .
   inset: var(--ms-top) 0 auto;
   z-index: 2;
 }
-body.is-mobile :is(.workspace, .mod-root) .mobile-switch-overlay > .view-header,
+body.is-mobile :is(.workspace, .mod-root) :is(.mobile-switch-overlay, .mobile-switch-fixed-header) > .view-header,
 body.is-mobile :is(.workspace, .mod-root) .mobile-switch-overlay > .vhb-view > .vhb-bar {
   will-change: translate;
   translate: 0 0;
   transition: translate 210ms cubic-bezier(.28, .12, .22, 1);
 }
-body.is-mobile :is(.workspace, .mod-root) .mobile-switch-overlay > .view-header {
+body.is-mobile :is(.workspace, .mod-root) :is(.mobile-switch-overlay, .mobile-switch-fixed-header) > .view-header {
   z-index: 3;
   background-color: var(--background-primary);
 }
@@ -141,4 +141,12 @@ body.is-mobile.is-phone.has-native-chrome .mobile-toolbar.mobile-switch-web-edit
 body.is-mobile.is-phone.is-hidden-nav .mobile-navbar:is(.mobile-switch-folded,.mobile-switch-expanded) {
   translate: var(--ms-island-shift, none);
   opacity: 1;
+}
+
+/* The floating bar is reattached before Android clears the keyboard inset.
+   Don't interpolate the old inset again as the island returns. */
+body.is-android.is-phone.has-native-chrome.is-floating-nav .mobile-navbar:is(.mobile-switch-folded,.mobile-switch-expanded) {
+  --ms-keyboard: var(--keyboard-height, 0px);
+  margin-bottom: calc(var(--navbar-bottom-offset) - 2px - max(0px, var(--ms-keyboard) - var(--ms-rest-inset, 0px)));
+  transition-property: opacity, translate;
 }
